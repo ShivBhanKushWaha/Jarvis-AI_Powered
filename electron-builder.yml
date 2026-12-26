@@ -1,0 +1,73 @@
+appId: com.sktailorenza.jarvis
+productName: Jarvis
+directories:
+  buildResources: build
+files:
+  - out/**
+  - package.json
+# The speech and voice models are read as plain files, so they stay outside app.asar.
+extraResources:
+  - from: resources/models
+    to: models
+    filter: ['*.tar.gz', '*.onnx']
+win:
+  executableName: Jarvis
+nsis:
+  artifactName: ${productName}-${version}-setup.${ext}
+  shortcutName: ${productName}
+  uninstallDisplayName: ${productName}
+  createDesktopShortcut: always
+  # Per-user install, no administrator rights needed.
+  perMachine: false
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+mac:
+  category: public.app-category.productivity
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  # Ad-hoc signing (no Apple Developer ID), same as Tikora: hardened runtime and the
+  # Gatekeeper check must be off. After the download: xattr -cr /Applications/Jarvis.app
+  identity: '-'
+  hardenedRuntime: false
+  gatekeeperAssess: false
+  target:
+    - dmg
+  extendInfo:
+    NSMicrophoneUsageDescription: Jarvis listens to your voice commands. The sound stays on this Mac.
+    NSAppleEventsUsageDescription: Jarvis opens apps, changes the volume and writes messages when you ask for it.
+  notarize: false
+dmg:
+  artifactName: ${productName}-${version}-${arch}.${ext}
+linux:
+  target:
+    - deb
+    - AppImage
+  maintainer: sktailorenza
+  category: Utility
+  executableName: jarvis
+deb:
+  artifactName: ${productName}-${version}-${arch}.${ext}
+  # deb "depends" replaces electron-builder's own list, so the usual libraries are named too.
+  depends:
+    - libgtk-3-0
+    - libnotify4
+    - libnss3
+    - libxss1
+    - libxtst6
+    - xdg-utils
+    - libatspi2.0-0
+    - libuuid1
+    - libsecret-1-0
+    - speech-dispatcher
+    - espeak-ng
+    - dbus-bin | dbus
+    - xdotool
+    - x11-utils
+    - wmctrl
+    - pulseaudio-utils
+    - playerctl
+appImage:
+  artifactName: ${productName}-${version}.${ext}
+npmRebuild: false
+electronDownload:
+  mirror: https://npmmirror.com/mirrors/electron/

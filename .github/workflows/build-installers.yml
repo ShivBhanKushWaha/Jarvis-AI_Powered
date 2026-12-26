@@ -1,0 +1,183 @@
+# Builds the Jarvis installers on GitHub's machines:
+#   Linux   -> Jarvis-<version>.AppImage and Jarvis-<version>-amd64.deb
+#   Windows -> Jarvis-<version>-setup.exe (per-user install, no admin rights)
+#   macOS   -> Jarvis-<version>-arm64.dmg / -x64.dmg (ad-hoc signed: open once with right-click > Open)
+# Run it from the Actions tab ("Run workflow") or by pushing a tag such as v1.0.1.
+# Where the installers go (no artifacts: the free plan's 500 MB artifact storage is too small):
+#   - repository secret SK_STORE_TOKEN set -> ShivBhanKushWaha/Sk-Store, release v1.0.0, replacing files of the same
+#     name. The token needs "Contents: Read and write" on Sk-Store only.
+#   - no SK_STORE_TOKEN -> a draft release "Installers (run N)" in this repository (only you see it).
+name: Build installers
+
+on:
+  workflow_dispatch:
+    inputs:
+      mac:
+        description: 'Also build the macOS .dmg. Mac minutes cost 10x on private repos.'
+        type: boolean
+        default: true
+      mac_intel:
+        description: 'Also build the Intel Mac .dmg (x64)'
+        type: boolean
+        default: true
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-installers-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cleanup:
+    name: Delete old artifacts, prepare the release
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: write
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+    steps:
+      - name: Make the draft release (when there is no SK_STORE_TOKEN)
+        id: release
+        env:
+          SK_STORE_TOKEN: ${{ secrets.SK_STORE_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -n "$SK_STORE_TOKEN" ]; then
+            echo "tag=v1.0.0" >> "$GITHUB_OUTPUT"
+            echo "::notice::Installers will replace the files of Sk-Store release v1.0.0"
+          else
+            tag="installers-${{ github.run_number }}"
+            gh release create "$tag" --draft --title "Installers (run ${{ github.run_number }})" --notes "Built by run ${{ github.run_id }} from ${{ github.sha }}." --target "${{ github.sha }}" --repo "${{ github.repository }}"
+            echo "tag=$tag" >> "$GITHUB_OUTPUT"
+            echo "::notice::No SK_STORE_TOKEN secret: installers go to the draft release $tag of this repository"
+          fi
+
+      - name: Delete old artifacts
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const { owner, repo } = context.repo
+            const artifacts = await github.paginate(github.rest.actions.listArtifactsForRepo, { owner, repo, per_page: 100 })
+            for (const artifact of artifacts) {
+              if (artifact.workflow_run?.id === context.runId) continue
+              await github.rest.actions.deleteArtifact({ owner, repo, artifact_id: artifact.id })
+            }
+
+  build:
+    needs: cleanup
+    permissions:
+      contents: write
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux (AppImage + deb)
+            os: ubuntu-latest
+            script: build:linux
+            upload: dist/*.AppImage dist/*.deb
+          - name: Windows (setup.exe)
+            os: windows-latest
+            script: build:win
+            upload: dist/*-setup.exe
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Install packages
+        run: npm ci
+
+      - name: Build the installer
+        run: npm run ${{ matrix.script }}
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+      - name: Upload the installer
+        shell: bash
+        env:
+          SK_STORE_TOKEN: ${{ secrets.SK_STORE_TOKEN }}
+          REPO_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.cleanup.outputs.tag }}
+        run: |
+          shopt -s nullglob
+          files=(${{ matrix.upload }})
+          if [ ${#files[@]} -eq 0 ]; then echo "::error::electron-builder made no installer"; exit 1; fi
+          if [ -n "$SK_STORE_TOKEN" ]; then
+            GH_TOKEN="$SK_STORE_TOKEN" gh release upload "$TAG" "${files[@]}" --clobber --repo ShivBhanKushWaha/Sk-Store
+          else
+            GH_TOKEN="$REPO_TOKEN" gh release upload "$TAG" "${files[@]}" --clobber --repo "${{ github.repository }}"
+          fi
+          echo "::notice::Uploaded to $TAG: ${files[*]}"
+
+  mac:
+    needs: cleanup
+    permissions:
+      contents: write
+    name: macOS ${{ matrix.arch }} (dmg)
+    if: github.event_name != 'workflow_dispatch' || inputs.mac
+    runs-on: ${{ matrix.arch == 'arm64' && 'macos-15' || 'macos-15-intel' }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON((github.event_name == 'workflow_dispatch' && inputs.mac_intel) && '["arm64","x64"]' || '["arm64"]') }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Install packages
+        run: npm ci
+
+      - name: Build the dmg
+        run: npm run build:mac -- --${{ matrix.arch }}
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+      - name: Check the dmg
+        run: |
+          shopt -s nullglob
+          dmgs=(dist/*.dmg)
+          if [ ${#dmgs[@]} -eq 0 ]; then echo "::error::electron-builder made no .dmg"; exit 1; fi
+          for dmg in "${dmgs[@]}"; do
+            mnt=$(mktemp -d)
+            hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mnt" >/dev/null
+            app="$mnt/Jarvis.app"
+            test -d "$app" || { echo "::error::Jarvis.app missing in $dmg"; exit 1; }
+            lipo -archs "$app/Contents/MacOS/Jarvis"
+            codesign --verify --deep --strict "$app" && echo "signature ok"
+            test -f "$app/Contents/Resources/app.asar" || { echo "::error::app.asar missing"; exit 1; }
+            hdiutil detach "$mnt" >/dev/null
+          done
+
+      - name: Upload the dmg
+        shell: bash
+        env:
+          SK_STORE_TOKEN: ${{ secrets.SK_STORE_TOKEN }}
+          REPO_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.cleanup.outputs.tag }}
+        run: |
+          shopt -s nullglob
+          files=(dist/*.dmg)
+          if [ -n "$SK_STORE_TOKEN" ]; then
+            GH_TOKEN="$SK_STORE_TOKEN" gh release upload "$TAG" "${files[@]}" --clobber --repo ShivBhanKushWaha/Sk-Store
+          else
+            GH_TOKEN="$REPO_TOKEN" gh release upload "$TAG" "${files[@]}" --clobber --repo "${{ github.repository }}"
+          fi
+          echo "::notice::Uploaded to $TAG: ${files[*]}"

@@ -1,0 +1,10 @@
+node_modules
+dist
+out
+resources/models
+.DS_Store
+.eslintcache
+*.log*
+.env
+.env.*
+*.tsbuildinfo
