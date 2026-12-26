@@ -4,45 +4,41 @@ import { findPath } from './actions/files'
 import { contactFor, draft, sendDraft, type ChatApp } from './actions/message'
 import { battery, lockScreen, media, screenshot, volume } from './actions/system'
 import { askAi } from './ai'
-import { guardAsking, guardOn, lockNow, setGuard, takeTouches } from './guard'
+import {
+  cancelled,
+  change,
+  clock,
+  day,
+  done,
+  hooks,
+  isoDay,
+  remember,
+  row,
+  withTicket,
+  learnNames,
+  learnProjects,
+  type Answer,
+  type Question
+} from './core'
+import { guardAsking, guardOn, setGuard, takeTouches, wrongAnswer } from './guard'
+import { commandOnly, saysJarvis, settle } from './hearing'
 import type { Notice } from './notifications'
-import {
-  calledJarvis,
-  heardText,
-  parseMany,
-  pickText,
-  yesOrNo,
-  type Intent,
-  type TicketRef
-} from './nlu/parse'
+import { calledJarvis, heardText, parseMany, pickText, yesOrNo, type Intent } from './nlu/parse'
 import { addReminder } from './reminders'
-import { join, line, reply, type Line } from './say'
+import { power, setPowerVoice } from './power'
+import { runSkill } from './skills'
+import { scanned } from './skills/tickets'
+import { duration, join, line, reply } from './say'
 import { loadSettings, loadVoice } from './settings'
-import {
-  callTikora,
-  forgetTickets,
-  matchTickets,
-  myTickets,
-  type Data,
-  type Ticket
-} from './tikora'
+import { callTikora, myTickets, type Data, type Ticket } from './tikora'
 import { whoSpoke } from './voiceCheck'
-import { shell } from 'electron'
-
-/** What a command answers: a sentence, and maybe a question that waits for its answer. */
-interface Answer {
-  line: Line
-  list?: string[]
-  ask?: Question
-}
-
-type Question =
-  | { kind: 'YES_NO'; yes: () => Promise<Answer>; no?: () => Promise<Answer>; quiet?: boolean }
-  | { kind: 'TEXT'; take: (heard: Heard) => Promise<Answer> }
+import { dialog, shell } from 'electron'
+import { basename, dirname } from 'path'
 
 const QUESTION_MS = 60_000
 let pending: { q: Question; until: number } | null = null
-let lastTicket: Ticket | null = null
+/** Asked last and still open after the microphone closed: a later "haan" answers it. */
+let standing: Extract<Question, { kind: 'YES_NO' }> | null = null
 let lastNotice: Notice | null = null
 let notices: Notice[] = []
 let strangers = 0
@@ -60,10 +56,10 @@ const HARMLESS = new Set([
   'OPEN'
 ])
 
-const done = line('Ho gaya.', 'हो गया।', 'Done.')
-const cancelled = line('Theek hai, nahi kiya.', 'ठीक है, नहीं किया।', 'Okay, I did not do it.')
-
-const question = (): Question | null => (pending && pending.until > Date.now() ? pending.q : null)
+const question = (): Question | null => {
+  if (!pending || pending.until <= Date.now()) return null
+  return pending.q.kind === 'YES_NO' && pending.q.open?.() === false ? null : pending.q
+}
 export const isBusy = (): boolean => question() !== null
 
 const errorAnswer = (e: unknown): Answer => {
@@ -100,6 +96,8 @@ const errorAnswer = (e: unknown): Answer => {
 
 const finish = (a: Answer, s: Settings): Reply => {
   pending = a.ask ? { q: a.ask, until: Date.now() + QUESTION_MS } : null
+  // A "haan" must never reach an older question than the last one.
+  if (a.ask) standing = a.ask.kind === 'YES_NO' && a.ask.open ? a.ask : null
   return reply(a.line, s.language, {
     list: a.list,
     listen: !!a.ask,
@@ -107,102 +105,34 @@ const finish = (a: Answer, s: Settings): Reply => {
   })
 }
 
-/* ---------------- Time ---------------- */
+/* ---------------- Things he says by himself ---------------- */
 
-const two = (n: number): string => String(n).padStart(2, '0')
-const clock = (d: Date): string => `${two(d.getHours())}:${two(d.getMinutes())}`
-const day = (d: Date): string =>
-  `${d.getDate()} ${d.toLocaleString('en-GB', { month: 'short' })} ${d.getFullYear()}`
-const isoDay = (which: 'today' | 'yesterday'): string => {
-  const d = new Date()
-  if (which === 'yesterday') d.setDate(d.getDate() - 1)
-  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`
+let news: Answer[] = []
+
+/** Said as soon as nobody is talking. */
+export const tell = (a: Answer): void => {
+  if (!news.includes(a)) news.push(a)
 }
-const duration = (minutes: number): Line => {
-  const h = Math.floor(minutes / 60)
-  const m = Math.round(minutes % 60)
-  const part = (a: string, b: string): string =>
-    [h && `${h} ${a}`, m && `${m} ${b}`].filter(Boolean).join(' ') || `0 ${b}`
-  return line(part('ghante', 'minute'), part('घंटे', 'मिनट'), part('hours', 'minutes'))
+setPowerVoice((a) => void loadSettings().then((s) => hooks.say(finish(a, s))))
+
+export const nextNews = async (): Promise<Reply | null> => {
+  news = news.filter((a) => a.ask?.kind !== 'YES_NO' || a.ask.open?.() !== false)
+  if (!news.length || question()) return null
+  // Plain sentences go together; a question ends the turn.
+  const first = news.findIndex((a) => a.ask)
+  const now = news.splice(0, first < 0 ? news.length : first + 1)
+  const list = now.flatMap((a) => a.list ?? [])
+  return finish(
+    {
+      line: join(...now.map((a) => a.line)),
+      list: list.length ? list : undefined,
+      ask: now[now.length - 1].ask
+    },
+    await loadSettings()
+  )
 }
 
 /* ---------------- Tikora ---------------- */
-
-/**
- * A change in Tikora: always asks first. Normally Tikora checks the change and gives a
- * preview; when its own confirmation is switched off, Jarvis still asks before the call.
- */
-const change = async (
-  tool: string,
-  args: Record<string, unknown>,
-  ask: (preview: Data) => { line: Line; list?: string[] },
-  after: (result: Data) => Promise<Answer> | Answer
-): Promise<Answer> => {
-  const commit = async (token?: string): Promise<Answer> => {
-    let r = await callTikora(tool, token ? { ...args, confirm_token: token } : args)
-    if (r?.preview && r.confirm_token)
-      r = await callTikora(tool, { ...args, confirm_token: r.confirm_token })
-    forgetTickets()
-    return after(r?.result)
-  }
-  const level = (await callTikora('connection_status'))?.confirm_level
-  if (level !== 'ALWAYS') return { ...ask({}), ask: { kind: 'YES_NO', yes: () => commit() } }
-  const p = await callTikora(tool, args)
-  if (!p?.preview) return after(p?.result)
-  return {
-    ...ask(p.will_change ?? {}),
-    ask: { kind: 'YES_NO', yes: () => commit(p.confirm_token) }
-  }
-}
-
-const row = (t: Ticket): string => `${t.key}  [${t.status}]  ${t.title}`
-
-const withTicket = async (
-  ref: TicketRef,
-  then: (t: Ticket) => Promise<Answer>
-): Promise<Answer> => {
-  if (ref.last && lastTicket) return then(lastTicket)
-  if (ref.last)
-    return {
-      line: line(
-        'Kaunsa ticket? Uska number boliye.',
-        'कौन सा टिकट? उसका नंबर बोलिए।',
-        'Which ticket? Please say its number.'
-      ),
-      ask: { kind: 'TEXT', take: (h) => pickTicket(h, then) }
-    }
-  const list = await myTickets()
-  let found = matchTickets(ref, list)
-  if (!found.length) found = matchTickets(ref, await myTickets(true))
-  if (found.length === 1) {
-    lastTicket = found[0]
-    return then(found[0])
-  }
-  if (found.length > 1)
-    return {
-      line: line(
-        `${found.length} ticket milte hain. Kaunsa?`,
-        `${found.length} टिकट मिलते हैं। कौन सा?`,
-        `${found.length} tickets match. Which one?`
-      ),
-      list: found.slice(0, 8).map(row),
-      ask: { kind: 'TEXT', take: (h) => pickTicket(h, then) }
-    }
-  return {
-    line: line(
-      'Ye ticket aapke khule tickets me nahi mila.',
-      'यह टिकट आपके खुले टिकटों में नहीं मिला।',
-      'I could not find this ticket among your open tickets.'
-    ),
-    list: list.slice(0, 8).map(row)
-  }
-}
-
-const pickTicket = async (h: Heard, then: (t: Ticket) => Promise<Answer>): Promise<Answer> => {
-  const i = parseMany({ en: `ticket ${h.en}`, hi: `ticket ${h.hi}` })[0].intent
-  const ref = i && 'ticket' in i ? i.ticket : { words: pickText(h) }
-  return withTicket(ref.last ? {} : ref, then)
-}
 
 const myWork = async (): Promise<Answer> => {
   const list = await myTickets(true)
@@ -226,7 +156,7 @@ const myWork = async (): Promise<Answer> => {
   const sorted = [...list].sort((a, b) => rank(a) - rank(b))
   // The same work can have a ticket in several projects: say it once.
   const top = [...new Set(sorted.map((t) => t.title))].slice(0, 3).join('. ')
-  lastTicket = sorted[0]
+  remember(sorted[0])
   return {
     line: line(
       `Aapke ${list.length} khule ticket hain, ${moving.length} in progress me. Pehle ye: ${top}.`,
@@ -239,16 +169,16 @@ const myWork = async (): Promise<Answer> => {
 
 const ticketStatus = (t: Ticket): Promise<Answer> =>
   callTikora('get_ticket', { key: t.key }).then((d) => {
-    lastTicket = { ...t, status: String(d?.status ?? t.status).replace(/_/g, ' ') }
+    const now = remember({ ...t, status: String(d?.status ?? t.status).replace(/_/g, ' ') })
     const comments = (d?.comments ?? []) as { author?: string; body?: string }[]
     const due = d?.dueDate ? new Date(d.dueDate) : null
     const dueOk = due && !Number.isNaN(due.getTime()) ? due : null
     return {
       line: join(
         line(
-          `${t.title}: status ${lastTicket.status} hai.`,
-          `${t.title}: स्टेटस ${lastTicket.status} है।`,
-          `${t.title}: the status is ${lastTicket.status}.`
+          `${t.title}: status ${now.status} hai.`,
+          `${t.title}: स्टेटस ${now.status} है।`,
+          `${t.title}: the status is ${now.status}.`
         ),
         ...(dueOk
           ? [line(`Due date ${day(dueOk)}.`, `ड्यू डेट ${day(dueOk)}।`, `Due on ${day(dueOk)}.`)]
@@ -264,7 +194,7 @@ const ticketStatus = (t: Ticket): Promise<Answer> =>
           : [])
       ),
       list: [
-        row(lastTicket),
+        row(now),
         ...comments.slice(-2).map(
           (c) =>
             `${c.author ?? ''}: ${String(c.body ?? '')
@@ -289,7 +219,7 @@ const moveTicket = (t: Ticket, to: string): Promise<Answer> =>
     }),
     (r) => {
       const now = typeof r?.status === 'string' ? r.status : to
-      lastTicket = { ...t, status: now }
+      remember({ ...t, status: now })
       return {
         line: line(
           `Ho gaya, ab ${now} me hai.`,
@@ -456,6 +386,156 @@ const logTime = (t: Ticket, minutes: number): Promise<Answer> => {
     }),
     () => ({ line: done })
   )
+}
+
+/* ---------------- CodeSentinel ---------------- */
+
+const SCAN_MS = 60 * 60_000
+let scanning: string | null = null
+let lastScan: Answer | null = null
+
+const scanResult = (name: string, r: Data): Answer => {
+  if (r?.error) throw new Error(String(r.error))
+  const n = (k: string): number => Number(r?.by_severity?.[k] ?? 0)
+  const total = Number(r?.total_open ?? 0)
+  const score = r?.risk?.score
+  const points = score === undefined ? '' : String(Math.round(Number(score)))
+  const fresh = Number(r?.since_last_scan?.new ?? 0)
+  const groups = Object.entries(r?.top_groups ?? {}).flatMap(([severity, list]) =>
+    (list as Data[]).map(
+      (g) => `${severity}: ${g.title ?? g.rule} (${g.where}${g.count > 1 ? `, ${g.count}x` : ''})`
+    )
+  )
+  return {
+    line: join(
+      total
+        ? line(
+            `${name} ka scan ho gaya. ${total} kamzori mili, ${n('CRITICAL')} critical aur ${n('HIGH')} high.`,
+            `${name} का स्कैन हो गया। ${total} कमज़ोरी मिलीं, ${n('CRITICAL')} क्रिटिकल और ${n('HIGH')} हाई।`,
+            `The scan of ${name} is done. ${total} findings, ${n('CRITICAL')} critical and ${n('HIGH')} high.`
+          )
+        : line(
+            `${name} ka scan ho gaya. Koi kamzori nahi mili.`,
+            `${name} का स्कैन हो गया। कोई कमज़ोरी नहीं मिली।`,
+            `The scan of ${name} is done. Nothing was found.`
+          ),
+      ...(fresh
+        ? [
+            line(
+              `Pichle scan ke baad ${fresh} nayi.`,
+              `पिछले स्कैन के बाद ${fresh} नई।`,
+              `${fresh} are new since the last scan.`
+            )
+          ]
+        : []),
+      ...(r?.status === 'PARTIAL'
+        ? [
+            line(
+              'Kuchh files scan nahi ho payi.',
+              'कुछ फ़ाइलें स्कैन नहीं हो पाईं।',
+              'Some files could not be scanned.'
+            )
+          ]
+        : []),
+      ...(points
+        ? [
+            line(
+              `Security score 100 me se ${points}.`,
+              `सिक्योरिटी स्कोर 100 में से ${points}।`,
+              `The security score is ${points} out of 100.`
+            )
+          ]
+        : [])
+    ),
+    list: groups.slice(0, 12)
+  }
+}
+
+const startScan = (path: string): Answer => {
+  const name = basename(path)
+  scanning = name
+  scanned.path = path
+  void callTikora('codesentinel_scan', { path }, SCAN_MS)
+    .then((r) => {
+      lastScan = scanResult(name, r)
+      tell(lastScan)
+    })
+    .catch((e) =>
+      tell({
+        line: line(
+          `${name} ka scan nahi ho paya.`,
+          `${name} का स्कैन नहीं हो पाया।`,
+          `The scan of ${name} did not work.`
+        ),
+        list: [(e as Error).message.slice(0, 400)]
+      })
+    )
+    .finally(() => (scanning = null))
+  return {
+    line: line(
+      `${name} ka scan shuru kar diya. Ho jane par bataunga.`,
+      `${name} का स्कैन शुरू कर दिया। हो जाने पर बताऊँगा।`,
+      `Scanning ${name}. I will tell you when it is done.`
+    ),
+    list: [path]
+  }
+}
+
+const scan = async (what: string, s: Settings): Promise<Answer> => {
+  if (scanning)
+    return {
+      line: line(
+        `Abhi ${scanning} ka scan chal raha hai. Ho jane par bataunga.`,
+        `अभी ${scanning} का स्कैन चल रहा है। हो जाने पर बताऊँगा।`,
+        `I am still scanning ${scanning}. I will tell you when it is done.`
+      )
+    }
+  if (!(await callTikora('codesentinel_status'))?.installed)
+    return {
+      line: line(
+        'Iske liye CodeSentinel chahiye, wo is computer me install nahi hai.',
+        'इसके लिए कोड सेंटिनल चाहिए, वह इस कंप्यूटर में इंस्टॉल नहीं है।',
+        'This needs CodeSentinel, which is not installed on this computer.'
+      )
+    }
+  const known = await hooks.folders()
+  if (!what)
+    return {
+      line: line(
+        'Kis project ka scan karu? Folder ka naam boliye.',
+        'किस प्रोजेक्ट का स्कैन करूँ? फ़ोल्डर का नाम बोलिए।',
+        'Which project shall I scan? Please say the name of its folder.'
+      ),
+      list: known.slice(0, 8).map((f) => basename(f)),
+      ask: {
+        kind: 'TEXT',
+        take: (h) => {
+          const i = parseMany({ en: `scan ${h.en}`, hi: `scan ${h.hi}` }, s.corrections)[0].intent
+          return scan((i?.name === 'SCAN' && i.what) || pickText(h), s)
+        }
+      }
+    }
+  const found = await findPath(what, 'folder', [...new Set([...known, ...s.roots])])
+  if (found) return startScan(found.path)
+  return {
+    line: line(
+      `"${what}" folder nahi mila. Screen par khud chunenge?`,
+      `"${what}" फ़ोल्डर नहीं मिला। स्क्रीन पर ख़ुद चुनेंगे?`,
+      `I could not find the folder "${what}". Do you want to pick it on the screen?`
+    ),
+    ask: {
+      kind: 'YES_NO',
+      yes: async () => {
+        const path = (await dialog.showOpenDialog({ properties: ['openDirectory'] })).filePaths[0]
+        if (!path) return { line: cancelled }
+        // Next time its neighbours are found by name too.
+        const parent = dirname(path)
+        if (dirname(parent) !== parent && !s.roots.includes(parent))
+          await hooks.settings({ roots: [...s.roots, parent] })
+        return startScan(path)
+      }
+    }
+  }
 }
 
 /* ---------------- Messages ---------------- */
@@ -661,16 +741,24 @@ const close = async (what: string): Promise<Answer> => {
 }
 
 const EXAMPLES = [
-  'Aaj kya kaam karna hai',
-  'CLMA 2 ka status batao / CLMA 2 ko in progress me daalo',
-  'Meri attendance laga do / Time out kar do',
-  'Timesheet me kya hai / Timesheet bhar do / CLMA 2 par 2 ghante likho',
-  'Slack kholo / Logora folder VS Code me kholo / Chrome band karo',
-  'Google par mausam search karo / YouTube par gaana chalao',
-  'Rahul ko Slack par message karo ki main aa raha hu',
-  'Kya message aaya hai / Reply karo',
+  'Mera pura account review do',
+  'Aaj kya kaam karna hai / High priority ticket / Bugs / Overdue / Pending kaun se hai',
+  'Kis project me kitne ticket hai / Team ke ticket dikhao',
+  'Ticket Kaveri ka hai, phir sirf number: 2 / zero zero two / ek sau do',
+  'CLMA 2 ki poori jankari / CLMA 2 ke comments padho / CLMA 2 par comment likho ki ...',
+  'Naya ticket banao / CLMA 2 Rahul ko assign karo / CLMA 2 ki priority high karo',
+  'CLMA 2 ki due date 25 December karo / CLMA 2 ko in progress me daalo',
+  'Attendance laga do / Time out kar do / Break shuru karo',
+  'Timesheet bhar do / Timesheet check karo / Timesheet submit karo / CLMA 2 par 2 ghante likho',
+  'Kitni chhutti bachi hai / Kal ki chhutti chahiye / Overtime dikhao',
+  'Approval me kya hai / Sab approve karo (manager)',
+  'Notification padho / Merge request dikhao / Sprint dikhao / Aaj ka plan batao',
+  'Logora ka scan karo / Vulnerability check karo / Scan ka result batao',
+  'Slack kholo / Logora folder VS Code me kholo / Google par mausam search karo',
+  'Rahul ko Slack par message karo ki main aa raha hu / Reply karo',
   '10 minute baad yaad dilana ki call karna hai',
-  'Main ja raha hu (guard mode) / Screen lock karo',
+  'Sab kaam save karo / Sab files Documents me save karo',
+  'Shut off my system (lock) / Shut down my system / Main ja raha hu (guard mode)',
   'Volume badhao / Screenshot lo / Battery kitni hai'
 ]
 
@@ -725,14 +813,7 @@ const runIntent = async (i: Intent, s: Settings): Promise<Answer> => {
         }
       return answerNotice(lastNotice, i.text, s)
     case 'READ_NOTIFICATIONS': {
-      if (!notices.length)
-        return {
-          line: line(
-            'Koi naya notification nahi hai.',
-            'कोई नया नोटिफ़िकेशन नहीं है।',
-            'There are no new notifications.'
-          )
-        }
+      if (!notices.length) return runSkill('VX_NOTIFICATIONS', '', s)
       const list = notices
       notices = []
       return readNotices(list, s)
@@ -779,7 +860,8 @@ const runIntent = async (i: Intent, s: Settings): Promise<Answer> => {
       }
     }
     case 'LOCK':
-      setTimeout(() => void lockScreen(), 1500)
+      // At once: nobody should read the screen while Jarvis is still talking.
+      await lockScreen()
       return {
         line: line('Screen lock kar raha hu.', 'स्क्रीन लॉक कर रहा हूँ।', 'Locking the screen.')
       }
@@ -863,6 +945,14 @@ const runIntent = async (i: Intent, s: Settings): Promise<Answer> => {
         list: [text]
       }
     }
+    case 'SKILL':
+      return runSkill(i.id, i.text, s)
+    case 'POWER':
+      return power(i.to, i.minutes, i.text, s)
+    case 'SCAN':
+      return scan(i.what, s)
+    case 'SCAN_RESULT':
+      return lastScan ?? scan('', s)
     case 'HELP':
       return {
         line: line(
@@ -886,20 +976,14 @@ export const welcomeBack = (): Answer => {
         'Welcome back. Nobody touched the computer.'
       )
     }
-  const times = touched.map((t) => clock(new Date(t))).join(', ')
   return {
     line: line(
       `Swagat hai. Aapke peeche ${touched.length} baar kisi ne laptop chhua.`,
       `स्वागत है। आपके पीछे ${touched.length} बार किसी ने लैपटॉप छुआ।`,
       `Welcome back. Somebody touched the computer ${touched.length} times while you were away.`
     ),
-    list: [times]
+    list: touched.map((t) => [clock(new Date(t.at)), ...t.said.map((x) => `"${x}"`)].join('  '))
   }
-}
-
-/** Set by index.ts. */
-export const hooks = {
-  settings: async (change: Partial<Settings>): Promise<unknown> => change
 }
 
 export const greetOwner = async (): Promise<Reply> => finish(welcomeBack(), await loadSettings())
@@ -942,16 +1026,35 @@ const stranger = async (s: Settings): Promise<Reply> => {
   )
 }
 
-const handle = async (h: Heard, s: Settings, known: boolean): Promise<Answer> => {
-  const q = question()
+/**
+ * `known`: the voice is fine for an answer; `owner`: also for a new command, which must not
+ * slip in as the answer to a question.
+ */
+const handle = async (h: Heard, s: Settings, known: boolean, owner = known): Promise<Answer> => {
+  const waiting = question()
+  // Long after the question only a plain answer counts, never a command with a "nahi" in it.
+  const late =
+    !waiting &&
+    standing?.open?.() &&
+    pickText(h).trim().split(/\s+/).length <= 5 &&
+    !parseMany(h, s.corrections)[0].intent
+  const q = waiting ?? (late ? standing : null)
   pending = null
   if (q?.kind === 'TEXT') {
-    if (/^(cancel|rehne do|kuch nahi|nahi|no|chhodo)$/.test(pickText(h).trim()))
+    const said = pickText(h).trim()
+    if (q.none && /^(nahi|no|nah|kuch nahi|koi nahi|skip|khali|none|nothing|rehne do)$/.test(said))
+      return q.none()
+    if (/^(cancel|kainsal|rehne do|kuch nahi|nahi|no|chhodo)$/.test(said))
       return { line: cancelled }
-    return q.take(h)
+    const taken = await q.take(h)
+    if (taken) return taken
+    return handle(settle(h, s.corrections), s, owner)
   }
   if (q?.kind === 'YES_NO') {
-    const a = yesOrNo(h)
+    const alone = commandOnly(h)
+    const other = (await q.other?.(h)) ?? (alone && (await q.other?.(alone)))
+    if (other) return other
+    const a = yesOrNo(h) ?? (alone && yesOrNo(alone))
     if (a === 'YES') return q.yes()
     if (a === 'NO') return q.no ? q.no() : { line: cancelled }
     // Not an answer: maybe a new command, else ask again.
@@ -959,7 +1062,7 @@ const handle = async (h: Heard, s: Settings, known: boolean): Promise<Answer> =>
   const parsed = parseMany(h, s.corrections)
   const first = parsed[0]
   if (!first.intent) {
-    if (q)
+    if (q && waiting)
       return {
         line: line('Haan ya nahi boliye.', 'हाँ या नहीं बोलिए।', 'Please say yes or no.'),
         ask: q
@@ -967,7 +1070,7 @@ const handle = async (h: Heard, s: Settings, known: boolean): Promise<Answer> =>
     if (calledJarvis(h))
       return {
         line: line('Haan, boliye.', 'हाँ, बोलिए।', 'Yes, tell me.'),
-        ask: { kind: 'TEXT', take: (next) => handle(next, s, known) }
+        ask: { kind: 'TEXT', take: (next) => handle(next, s, owner) }
       }
     if (s.ai !== 'OFF' && first.text.split(' ').length > 2) {
       const text = await askAi(s.ai, `${h.hi}\n(or in English: ${h.en})`, s.language === 'ENGLISH')
@@ -982,7 +1085,7 @@ const handle = async (h: Heard, s: Settings, known: boolean): Promise<Answer> =>
       list: [h.hi, h.en].filter(Boolean)
     }
   }
-  if (!known && parsed.some((p) => !HARMLESS.has(p.intent?.name ?? '')))
+  if (!owner && parsed.some((p) => !HARMLESS.has(p.intent?.name ?? '')))
     return {
       line: line(
         'Awaaz pehchaanne ke liye thoda lamba vaakya boliye.',
@@ -1002,34 +1105,73 @@ const handle = async (h: Heard, s: Settings, known: boolean): Promise<Answer> =>
 export const onHeard = async (h: Heard): Promise<Reply | null> => {
   const r = await respond(h)
   if (!r || h.typed) return r
-  return { ...r, heard: heardText(h, (await loadSettings()).corrections) }
+  const { corrections } = await loadSettings()
+  return { ...r, heard: heardText(settle(h, corrections), corrections) }
 }
 
-const respond = async (h: Heard): Promise<Reply | null> => {
+const respond = async (heard: Heard): Promise<Reply | null> => {
+  // The names of the projects are ready by the time they are needed.
+  void learnProjects()
   const s = await loadSettings()
-  if (!h.en.trim() && !h.hi.trim()) return null
-  const asked = question() !== null
+  const waiting = question()
+  const asked = waiting !== null
+  // Talk in the room asks nothing of the ticket system.
+  if (!heard.background) await learnNames(heard)
+  // Dictated answers stay as they were heard.
+  const h = waiting?.kind === 'TEXT' ? heard : settle(heard, s.corrections)
+  if (!h.en.trim() && !h.hi.trim() && !(asked && commandOnly(h))) return null
 
   if (guardOn() && guardAsking()) {
     if ((await whoSpoke(h.print, s.voiceMatch)) === 'OWNER') return greetOwner()
-    await lockNow()
+    const left = await wrongAnswer(heardText(h, s.corrections))
+    if (!left)
+      return reply(
+        line(
+          'Main aapko nahi pehchaanta. Screen lock kar diya.',
+          'मैं आपको नहीं पहचानता। स्क्रीन लॉक कर दी।',
+          'I do not know you. The screen is locked.'
+        ),
+        s.language
+      )
     return reply(
-      line('Screen lock kar raha hu.', 'स्क्रीन लॉक कर रहा हूँ।', 'Locking the screen.'),
-      s.language
+      join(
+        line(
+          `Main aapko nahi pehchaan paya. ${left} mauka baaki.`,
+          `मैं आपको नहीं पहचान पाया। ${left} मौक़ा बाकी।`,
+          `I did not recognise you. ${left} attempt${left === 1 ? '' : 's'} left.`
+        ),
+        left % 2
+          ? line(
+              'Aap kaun hain, aur yahan kyon aaye hain? Poora vaakya boliye.',
+              'आप कौन हैं, और यहाँ क्यों आए हैं? पूरा वाक्य बोलिए।',
+              'Who are you, and why are you here? Please say a full sentence.'
+            )
+          : line(
+              `Apna poora naam boliye, aur ${s.ownerName} se kya kaam hai?`,
+              `अपना पूरा नाम बोलिए, और ${s.ownerName} से क्या काम है?`,
+              `Say your full name, and what do you want from ${s.ownerName}?`
+            )
+      ),
+      s.language,
+      { listen: true }
     )
   }
-  if (h.background && !asked && !calledJarvis(h)) return null
+  if (h.background && !asked && !saysJarvis(h)) return null
+  // Without a tap everything in the room is heard: only what is clearly a command counts.
+  if (h.open && !asked && !saysJarvis(h) && !parseMany(h, s.corrections)[0].intent) return null
 
   let known = true
+  let owner = true
   if (s.voiceLock && !h.typed && (await loadVoice()).length) {
     const who = await whoSpoke(h.print, s.voiceMatch)
     if (who === 'STRANGER') return stranger(s)
     if (who === 'OWNER') strangers = 0
     // A short "haan" is fine: the owner's own command asked the question.
-    known = who === 'OWNER' || asked
+    owner = who === 'OWNER'
+    known = owner || asked
   }
   try {
-    return finish(await handle(h, s, known), s)
+    return finish(await handle(h, s, known, owner), s)
   } catch (e) {
     return finish(errorAnswer(e), s)
   }

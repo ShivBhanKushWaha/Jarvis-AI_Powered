@@ -19,7 +19,7 @@ export const CONCEPTS: Record<string, string> = {
   YESTERDAY: 'yesterday kal',
   STATUS: 'status stetas states stetus sthiti haal stats',
   MOVE: 'move muv mov dalo daalo daal dal change badlo badal badlo shift chenj daldo',
-  COMMENT: 'comment kament coment tippani komment',
+  COMMENT: 'comment comments kaments kaament kament coment tippani komment',
   WRITE: 'write likho likh likhna likhdo note add ad jodo log',
   FILL: 'fill bharo bhar bhardo bharna phil bhariye update apdet',
   MARK: 'mark lagao laga lagado lagana lagaiye register',
@@ -57,6 +57,42 @@ export const CONCEPTS: Record<string, string> = {
   BACKLOG: 'backlog bailog beklog',
   PROGRESS: 'progress progres pragres pragati shuru',
   TODO: 'todo',
+  SCAN: 'scan skain skan scanning skaining',
+  SCANNER: 'codesentinel',
+  VULNERABILITY:
+    'vulnerability vulnerabilities vulnerable valnarebiliti valnarebal kamzori kamjori',
+  SECURITY: 'security sikyoriti suraksha',
+  RESULT: 'result results rijalt nateeja natija report riport',
+  DUE: 'due dyu diu dyoo deu deadline dedlain',
+  LATE: 'overdue ovardyu ovardiu ovarduyu delayed',
+  PRIORITY: 'priority prioriti prayoriti praioriti praayoriti priyoriti',
+  HIGH: 'high haai',
+  CRITICAL: 'critical kritikal urgent arjent highest blocker',
+  MEDIUM: 'medium midiyam mediam',
+  LOW: 'low lowest',
+  BUG: 'bug bugs bag bags bagon defect defects',
+  LEAVE: 'leave leaves liv livs chhutti chutti chhuttiyan chhutiyan chuttiyan avkash',
+  APPROVAL: 'approval approvals apruval apruvals apruwal',
+  REJECT: 'reject rijekt rejekt rejected',
+  REQUEST: 'request requests rikvest rikwest correction karekshan',
+  DETAIL:
+    'detail details ditel ditels diteil diteils jankari jaankari description diskripshan vivaran',
+  ASSIGN: 'assign asain assain asaain asign assigned',
+  SPRINT: 'sprint sprints isprint',
+  MERGE: 'merge marj merj',
+  OVERTIME: 'overtime ovartaim ovartaaim',
+  BREAK: 'break brek braik',
+  TIMER: 'timer taimar',
+  SUBMIT: 'submit sabmit',
+  NEW: 'new naya nayi naye nai nae create kriet',
+  MAKE: 'make banao bana banana banado banaao bnao bna',
+  MEMBER: 'member members membar membars team tim',
+  PENDING: 'pending pending baki baaki bacha bache bachi remaining',
+  ESTIMATE: 'estimate estimet istimet estimate',
+  SUBTASK: 'subtask sabtask subtasks',
+  LINK: 'link link linked',
+  ATTACH: 'attach attachment attachments ataich ataichment',
+  EFFORT: 'effort efart efort',
   WHAT: 'what kya kaun kaunsa kaunsi kitna kitne kitni which how',
   READ: 'read padho padh padhkar padhke sunaao batao bata bataiye bataao tell show dikhao dikha dikhaiye dikhaao check chek dekho dekh',
   COMING: 'aaya aayi aaye aya aye',
@@ -69,7 +105,7 @@ export const FILLERS = new Set(
   (
     'jarvis jarves jarvish javis hey hello he are arre sun suno please pliz zara bhai sir ji the a an my mera meri mere mujhe ' +
     'main mein me ko ka ki ke se par pe on in for of to at is are am hai hain ho tha thi kar karo karna karke kardo kariye do ' +
-    'de dena dijiye lo raha rahe rahi ab abhi now all sab and aur phir then will would can could you i we hoon hun wala wali ' +
+    'de dena dijiye kijiye du dun kr krdo krna with lo raha rahe rahi ab abhi now all sab and aur phir then will would can could you i we hoon hun wala wali ' +
     'wale vala vali vale naam name some tum aap apna apni apne ek bhi hi to toh na liye app aip aiplikeshan application website vebsait site sait number nambar tak'
   ).split(' ')
 )
@@ -78,167 +114,3 @@ export const YES =
   /^(haan|han|ha|haa|hanji|yes|yeah|yep|yup|ya|ok|okay|oke|thik|theek|sahi|bilkul|sure|confirm|zarur|jarur|yas)$/
 export const NO =
   /^(nahi|nahin|nahii|na|naa|no|nah|nope|mat|cancel|kainsal|ruko|rehne|rahne|chhodo|stop|dont)$/
-
-const HI_LETTERS: Record<string, string> = {
-  ए: 'a',
-  बी: 'b',
-  सी: 'c',
-  डी: 'd',
-  ई: 'e',
-  एफ: 'f',
-  जी: 'g',
-  एच: 'h',
-  आई: 'i',
-  जे: 'j',
-  के: 'k',
-  एल: 'l',
-  एम: 'm',
-  एन: 'n',
-  ओ: 'o',
-  पी: 'p',
-  क्यू: 'q',
-  आर: 'r',
-  एस: 's',
-  टी: 't',
-  यू: 'u',
-  वी: 'v',
-  डब्ल्यू: 'w',
-  डब्लू: 'w',
-  एक्स: 'x',
-  वाई: 'y',
-  जेड: 'z',
-  ज़ेड: 'z'
-}
-
-const HI_NUMBERS =
-  'शून्य एक दो तीन चार पांच छह सात आठ नौ दस ग्यारह बारह तेरह चौदह पंद्रह सोलह सत्रह अठारह उन्नीस बीस इक्कीस बाईस तेईस चौबीस पच्चीस छब्बीस सत्ताईस अट्ठाईस उनतीस तीस इकतीस बत्तीस तैंतीस चौंतीस पैंतीस छत्तीस सैंतीस अड़तीस उनतालीस चालीस इकतालीस बयालीस तैंतालीस चवालीस पैंतालीस छियालीस सैंतालीस अड़तालीस उनचास पचास'.split(
-    ' '
-  )
-const HI_NUMBER_MAP: Record<string, number> = {
-  ...Object.fromEntries(HI_NUMBERS.map((w, i) => [w, i])),
-  पाँच: 5,
-  छः: 6,
-  छे: 6,
-  जीरो: 0,
-  ज़ीरो: 0,
-  वन: 1,
-  टू: 2,
-  थ्री: 3,
-  फोर: 4,
-  फाइव: 5,
-  सिक्स: 6,
-  सेवन: 7,
-  एट: 8,
-  नाइन: 9,
-  टेन: 10,
-  साठ: 60,
-  सत्तर: 70,
-  अस्सी: 80,
-  नब्बे: 90,
-  सौ: 100
-}
-const EN_NUMBERS: Record<string, number> = Object.fromEntries(
-  'zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen'
-    .split(' ')
-    .map((w, i) => [w, i])
-)
-const EN_TENS: Record<string, number> = {
-  twenty: 20,
-  thirty: 30,
-  forty: 40,
-  fifty: 50,
-  sixty: 60,
-  seventy: 70,
-  eighty: 80,
-  ninety: 90,
-  hundred: 100
-}
-/** Typed Hinglish numbers. "do" is left out: it is also "kar do". */
-const ROMAN_NUMBERS: Record<string, number> = {
-  teen: 3,
-  char: 4,
-  chaar: 4,
-  paanch: 5,
-  panch: 5,
-  chhe: 6,
-  saat: 7,
-  aath: 8,
-  nau: 9,
-  das: 10,
-  pandrah: 15,
-  bees: 20,
-  tees: 30,
-  chalis: 40,
-  pachas: 50
-}
-/** Number words that are also normal words: a number only after letters or before a unit. */
-const UNSURE = new Set(['दो', 'एक', 'do', 'ek', 'to', 'too', 'for', 'oh', 'टू', 'फोर'])
-const UNSURE_VALUE: Record<string, number> = {
-  दो: 2,
-  एक: 1,
-  do: 2,
-  ek: 1,
-  to: 2,
-  too: 2,
-  for: 4,
-  oh: 0,
-  टू: 2,
-  फोर: 4
-}
-const UNIT = /^(minute|minutes|min|minat|मिनट|hour|hours|ghante|ghanta|घंटे|घंटा|घंटों|baje|बजे)$/i
-
-/**
- * Joins spelled letters and numbers: "सी एल एम ए दो" -> "clma 2", "v s code" -> "vscode".
- * Runs on the words as heard, before they are put into Roman spelling.
- */
-export const joinSpelled = (text: string): string => {
-  const words = text
-    .toLowerCase()
-    .replace(/[,?!।"]|\.(?=\s|$)/g, ' ')
-    .split(/\s+/)
-    .filter(Boolean)
-  const letter = (w: string | undefined): string | null =>
-    !w ? null : (HI_LETTERS[w] ?? (/^[a-z]\.?$/.test(w) ? w[0] : null))
-  const out: string[] = []
-  for (let i = 0; i < words.length; i++) {
-    let run = ''
-    let j = i
-    while (letter(words[j]) !== null) run += letter(words[j++])
-    // "के" and "ए" are also normal words: a run of one letter is not a spelled name.
-    if (run.length > 1) {
-      if (/^(code|कोड)$/.test(words[j] ?? '') && /vs$/.test(run)) {
-        if (run.length > 2) out.push(run.slice(0, -2))
-        out.push('vscode')
-        i = j
-        continue
-      }
-      out.push(run)
-      i = j - 1
-      continue
-    }
-    const w = words[i]
-    const before = out[out.length - 1] ?? ''
-    const spelled = /^[a-z]{2,}$/.test(before) && letter(words[i - 1]) !== null
-    if (UNSURE.has(w)) {
-      const digits = /^\d+$/.test(before) && spelled
-      const takes =
-        spelled ||
-        digits ||
-        UNIT.test(words[i + 1] ?? '') ||
-        /^(ticket|टिकट|number|नंबर)$/.test(words[i - 1] ?? '')
-      out.push(takes ? String(UNSURE_VALUE[w]) : w)
-      continue
-    }
-    const n = HI_NUMBER_MAP[w] ?? EN_NUMBERS[w] ?? EN_TENS[w] ?? ROMAN_NUMBERS[w]
-    if (n === undefined) {
-      out.push(w)
-      continue
-    }
-    // "twenty five" -> 25; "zero zero two" -> 002
-    if (/^[2-9]0$/.test(before) && EN_TENS[words[i - 1]] && n > 0 && n < 10)
-      out[out.length - 1] = String(Number(before) + n)
-    else if (/^0+$/.test(before)) out[out.length - 1] = before + n
-    else out.push(String(n))
-  }
-  return out.join(' ')
-}

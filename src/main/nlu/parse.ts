@@ -1,6 +1,11 @@
-import { CONCEPTS, FILLERS, joinSpelled, NO, YES } from './words'
+import type { Heard } from '../../shared/types'
+import { CONCEPTS, FILLERS, NO, YES } from './words'
+import { joinSpelled } from './numbers'
+import { isFolderWord, knownProject, projectsIn } from './projects'
 import { roman } from './roman'
 import { soundKey } from './similar'
+import { findPower, findSkill, type Power } from './skills'
+import { isMonth } from './when'
 
 export type Intent =
   | { name: 'ATTENDANCE'; action: 'time_in' | 'time_out' | 'status' }
@@ -27,6 +32,10 @@ export type Intent =
   | { name: 'MEDIA'; key: 'play' | 'next' | 'previous' }
   | { name: 'SCREENSHOT' }
   | { name: 'REMIND'; minutes?: number; hour?: number; minute?: number; text: string }
+  | { name: 'SKILL'; id: string; text: string }
+  | { name: 'POWER'; to: Power['to']; minutes?: number; text: string }
+  | { name: 'SCAN'; what: string }
+  | { name: 'SCAN_RESULT' }
   | { name: 'HELP' }
 
 /** How a ticket was named: letters + number, words of its title, or "this one". */
@@ -35,6 +44,8 @@ export interface TicketRef {
   number?: number
   words?: string
   last?: boolean
+  /** Keys of the projects that were named: "kaveri ka number 2". */
+  project?: string[]
 }
 
 export interface Parsed {
@@ -69,14 +80,26 @@ const PAIRS: [RegExp, string][] = [
   [/\bto do\b(?= (mein|me|list))/g, 'todo'],
   [/\b(yaad|yad) (dilana|dilao|dila|dilaana|dilaao|karana|dilaiye|rakhna)\b/g, 'remind'],
   [/\bo'? ?clock\b/g, 'oclock'],
-  [/\blog in\b/g, 'login']
+  [/\blog in\b/g, 'login'],
+  [/\b(over|ovar) (time|taim)\b/g, 'overtime'],
+  [/\b(over|ovar) (due|dyu|do|diu)\b/g, 'overdue'],
+  [/\b(sub|sab) (task|tasks|task)\b/g, 'subtask'],
+  [/\bdead line\b/g, 'deadline'],
+  [/\b(time|taim) (bhar|bharo|bhardo|sabmit|submit|seat|sit)\b/g, 'timesheet $2'],
+  [/\bis (ticket|tikat|tikit)\b/g, 'iska ticket'],
+  [/\b(vulnerable|valnarebal) (niti|nity|ity|t)\b/g, 'vulnerability'],
+  [
+    /\b(code|kod|kort|court|cord|quote) (sentinel|sentinal|centinel|sentinels|sentimental|sentonal|santinal)\b/g,
+    'codesentinel'
+  ]
 ]
 
 export const normalise = (
   text: string,
   corrections: { heard: string; meant: string }[] = []
 ): string => {
-  let t = ` ${roman(joinSpelled(text)).toLowerCase()} `
+  // "High" and "is" sound and look the same once they are in Roman spelling.
+  let t = ` ${roman(joinSpelled(text.replace(/हाई|हाइ/g, 'high'))).toLowerCase()} `
   for (const c of corrections) {
     const heard = roman(c.heard).toLowerCase().trim()
     if (heard) t = t.split(` ${heard} `).join(` ${c.meant.toLowerCase().trim()} `)
@@ -101,7 +124,7 @@ export const tokenise = (text: string): Token[] =>
 const DEVICE_WORDS = /^(gana|gaana|song|songs|music|myujik|video|gaane|gane)$/
 
 /** The words that are not commands or fillers: usually a name. */
-const names = (tokens: Token[]): string =>
+export const names = (tokens: Token[]): string =>
   tokens
     .filter((t) => !t.c && !FILLERS.has(t.raw))
     .map((t) => t.raw)
@@ -119,18 +142,53 @@ const textFrom = (tokens: Token[], from: number): string => {
     .join(' ')
 }
 
-const ticketRef = (tokens: Token[]): TicketRef | null => {
+/** Between a project and its number: "kaveri ka ticket number 2". */
+const BETWEEN = /^(ka|ki|ke|number|nambar|no|ticket|tikat|tikit|project|projekt|wala|vala|wale)$/
+const NUMBER = /^\d{1,5}$/
+
+/** A number that is no time, date or amount. */
+const isTicketNumber = (tokens: Token[], i: number): boolean => {
+  if (!NUMBER.test(tokens[i].raw)) return false
+  const next = tokens[i + 1]
+  if (['HOUR', 'MINUTE', 'OCLOCK', 'DATE'].includes(next?.c ?? '')) return false
+  if (isMonth(next?.raw) || isMonth(tokens[i - 1]?.raw)) return false
+  return !/^(din|day|days|percent|pratishat)$/.test(next?.raw ?? '')
+}
+
+export const ticketRef = (tokens: Token[]): TicketRef | null => {
+  const keys = (list: { key: string }[]): { project?: string[] } =>
+    list.length ? { project: list.map((p) => p.key) } : {}
+  const inside = keys(projectsIn(tokens.map((t) => t.raw)))
+  const numbered =
+    tokens.some((t) => t.c === 'TICKET') ||
+    (tokens.some((t) => /^(number|nambar)$/.test(t.raw)) &&
+      (!!inside.project ||
+        !tokens.some((t) => ['OPEN', 'SEARCH', 'PLAY', 'NEXT'].includes(t.c ?? ''))))
   for (let i = 0; i < tokens.length; i++) {
-    const m = tokens[i].raw.match(/^([a-z]{2,8})-?(\d{1,5})$/)
-    if (m) return { prefix: m[1], number: Number(m[2]) }
-    if (!/^\d{1,5}$/.test(tokens[i].raw)) continue
-    const unit = tokens[i + 1]?.c
-    if (unit === 'HOUR' || unit === 'MINUTE' || unit === 'OCLOCK') continue
+    const m = tokens[i].raw.match(/^([a-z]{2,12})-?(\d{1,5})$/)
+    if (m) return { prefix: m[1], number: Number(m[2]), ...keys(knownProject(m[1])) }
+    if (!isTicketNumber(tokens, i)) continue
+    const number = Number(tokens[i].raw)
+    let j = i - 1
+    while (j >= 0 && BETWEEN.test(tokens[j].raw)) j--
+    const named = j >= 0 ? knownProject(tokens[j].raw) : []
+    if (named.length)
+      return {
+        prefix: tokens[j].raw,
+        number,
+        // "Kaveri ports 2": both words together say which one.
+        project: inside.project?.some((k) => named.some((p) => p.key === k))
+          ? inside.project.filter((k) => named.some((p) => p.key === k))
+          : named.map((p) => p.key)
+      }
     const before = tokens[i - 1]
     if (before && !before.c && /^[a-z]{2,8}$/.test(before.raw) && !FILLERS.has(before.raw))
-      return { prefix: before.raw, number: Number(tokens[i].raw) }
-    if (tokens.some((t) => t.c === 'TICKET')) return { number: Number(tokens[i].raw) }
+      return { prefix: before.raw, number, ...(inside.project && numbered ? inside : {}) }
+    if (numbered) return { number, ...inside }
   }
+  // Nothing but a number with three digits: "zero zero two".
+  const only = tokens.filter((t) => !FILLERS.has(t.raw))
+  if (only.length === 1 && /^\d{3,5}$/.test(only[0].raw)) return { number: Number(only[0].raw) }
   if (tokens.some((t) => t.c === 'IT')) return { last: true }
   return null
 }
@@ -147,16 +205,27 @@ const targetStage = (has: (...c: string[]) => boolean): string | null => {
   return null
 }
 
+const PARTS: Record<string, number> = {
+  aadha: 0.5,
+  adha: 0.5,
+  aadhe: 0.5,
+  half: 0.5,
+  dedh: 1.5,
+  dhai: 2.5
+}
+
 const minutesOf = (tokens: Token[]): number | null => {
   let total = 0
   let found = false
   tokens.forEach((t, i) => {
     const n = Number(tokens[i - 1]?.raw)
     if (t.c !== 'HOUR' && t.c !== 'MINUTE') return
-    const half = /^(aadha|adha|aadhe|half)$/.test(tokens[i - 1]?.raw ?? '')
-    if (!half && (!tokens[i - 1] || Number.isNaN(n))) return
+    // "dedh ghanta" = 1.5 hours, "sadhe 3 ghante" = 3.5 hours
+    const part = PARTS[tokens[i - 1]?.raw ?? '']
+    if (!part && (!tokens[i - 1] || Number.isNaN(n))) return
+    const more = /^(sadhe|saadhe)$/.test(tokens[i - 2]?.raw ?? '') ? 0.5 : 0
     found = true
-    total += (half ? 0.5 : n) * (t.c === 'HOUR' ? 60 : 1)
+    total += (part ?? n + more) * (t.c === 'HOUR' ? 60 : 1)
   })
   return found ? total : null
 }
@@ -200,6 +269,16 @@ const findIntent = (tokens: Token[], text: string): Intent | null => {
     return { name: 'REMIND', minutes: minutesOf(tokens) ?? undefined, text: what }
   }
 
+  const ticket = ticketRef(tokens)
+  const ideas = tokens.map((t) => t.c ?? t.raw).join(' ')
+  const skill = findSkill({ ideas, text, ticket: ticket !== null })
+  // Words inside a message, a comment or a web search are no commands.
+  const quoted =
+    any('MESSAGE', 'REPLY', 'GOOGLE', 'YOUTUBE') ||
+    (has('COMMENT') && ticket !== null && skill !== 'COMMENTS' && skill !== 'SCAN_TO_TICKET') ||
+    /\bja (raha|rahi)\b/.test(text)
+  if (skill && !quoted) return { name: 'SKILL', id: skill, text }
+
   if (has('REPLY')) return { name: 'REPLY', text: textFrom(tokens, at('REPLY') + 1) }
 
   if (has('COMMENT')) {
@@ -220,6 +299,10 @@ const findIntent = (tokens: Token[], text: string): Intent | null => {
     return { name: 'MESSAGE', app, to: tokens[i]?.raw ?? '', text: textFrom(tokens, i + 1) }
   }
 
+  const power = findPower(text)
+  if (power?.to === 'lock') return { name: 'LOCK' }
+  if (power) return { name: 'POWER', to: power.to, minutes: minutesOf(tokens) ?? undefined, text }
+
   if (has('GUARD')) return { name: 'GUARD', on: !any('OFF', 'CLOSE') && !/\bhata/.test(text) }
   if (/\b(main|mein|me) (ja|jaa|nikal) (raha|rahi)\b|\bi am (leaving|going)\b/.test(text))
     return { name: 'GUARD', on: true }
@@ -234,6 +317,13 @@ const findIntent = (tokens: Token[], text: string): Intent | null => {
     if (any('WHAT', 'READ', 'STATUS') || /\b(lagi|laga|hui|hai)\b/.test(text))
       return { name: 'ATTENDANCE', action: 'status' }
     return { name: 'ATTENDANCE', action: 'time_in' }
+  }
+
+  if (any('SCAN', 'VULNERABILITY') || (any('SCANNER', 'SECURITY') && !any('OPEN', 'CLOSE'))) {
+    if (has('RESULT') || (has('WHAT') && !has('SCAN'))) return { name: 'SCAN_RESULT' }
+    const what = names(tokens)
+    // "security" alone is a normal word: it needs "check" / "scan" next to it.
+    if (any('SCAN', 'SCANNER', 'VULNERABILITY', 'READ')) return { name: 'SCAN', what }
   }
 
   const time = minutesOf(tokens)
@@ -253,6 +343,17 @@ const findIntent = (tokens: Token[], text: string): Intent | null => {
   if (ref?.last && any('STATUS', 'TICKET')) return { name: 'TICKET_STATUS', ticket: ref }
   if (has('TICKET') || (has('WORK') && any('TODAY', 'WHAT', 'READ'))) {
     const said = names(tokens)
+    // "Ticket kaveri ka hai": the next question is which one.
+    const project = projectsIn(tokens.map((t) => t.raw)).map((x) => x.key)
+    if (project.length && has('TICKET'))
+      return { name: 'TICKET_STATUS', ticket: { project, words: said } }
+    if (
+      has('TICKET') &&
+      (tokens.some((t) => isFolderWord(t.raw)) ||
+        /\bticket \S+ (ka|ki|ke) (hai|he)\b|\b\S+ (ka|ke|wala|vala) ticket\b/.test(text)) &&
+      said
+    )
+      return { name: 'TICKET_STATUS', ticket: { words: said } }
     if (said && has('TICKET') && (has('STATUS') || any('READ', 'WHAT')))
       return { name: 'TICKET_STATUS', ticket: { words: said } }
     return { name: 'MY_WORK' }
@@ -314,14 +415,14 @@ const findIntent = (tokens: Token[], text: string): Intent | null => {
 
   if (has('BATTERY')) return { name: 'BATTERY' }
   if (has('DATE') || /\b(kaun ?sa|what) (din|day)\b/.test(text)) return { name: 'DATE' }
-  if (has('TIME') && tokens.length <= 7) return { name: 'TIME' }
+  if ((has('TIME') || has('WHAT', 'OCLOCK')) && tokens.length <= 7) return { name: 'TIME' }
   if (has('HELP') || /\bkya kya kar (sakte|sakta)\b|\bwhat can you do\b/.test(text))
     return { name: 'HELP' }
   return null
 }
 
 /** Intents with free text count their unknown words as understood. */
-const FREE_TEXT = new Set(['MESSAGE', 'REPLY', 'TICKET_COMMENT', 'REMIND', 'SEARCH'])
+const FREE_TEXT = new Set(['SKILL', 'MESSAGE', 'REPLY', 'TICKET_COMMENT', 'REMIND', 'SEARCH'])
 
 export const parse = (
   said: string,
@@ -369,6 +470,15 @@ export const yesOrNo = (heard: { en: string; hi: string }): 'YES' | 'NO' | null 
   return yes ? 'YES' : 'NO'
 }
 
+/** "Baad me", "15 minute baad", "abhi nahi": ask again later. */
+export const wantsLater = (heard: { en: string; hi: string }): boolean =>
+  /\b(baad|bad|abhi nahi|abhi nahin)\b/.test(normalise(heard.hi)) ||
+  /\b(later|not now|baad|abhi nahi)\b/.test(normalise(heard.en))
+
+/** "Ek ghanta" -> 60, when a length of time was said. */
+export const saidMinutes = (heard: { en: string; hi: string }): number | null =>
+  minutesOf(tokenise(normalise(heard.hi))) ?? minutesOf(tokenise(normalise(heard.en)))
+
 const JARVIS = /\b(jarvis|jarves|jarvish|jarviss|javis|zarvis|charvis|jervis|service jarvis)\b/
 
 export const calledJarvis = (heard: { en: string; hi: string }): boolean =>
@@ -415,3 +525,11 @@ export const pickText = (heard: { en: string; hi: string }): string => {
   const hiShare = share(hi, (w) => FILLERS.has(w) || EXACT.has(w))
   return share(en, (w) => ENGLISH.has(w)) > hiShare || !hi ? en : hi
 }
+
+/** What was heard, in every way it was heard: the likely sentence first. */
+export const rawTexts = (h: Heard): string[] =>
+  [
+    ...new Set(
+      h.typed ? [h.en] : [pickText(h), h.hi, h.en, ...(h.guesses?.command ?? []).map((g) => g.text)]
+    )
+  ].filter((t) => t.trim())

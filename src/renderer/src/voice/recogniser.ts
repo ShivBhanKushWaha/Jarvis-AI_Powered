@@ -1,4 +1,5 @@
 import { createModel, type Model } from 'vosk-browser'
+import type { Guess } from '../../../shared/types'
 
 /** The two offline speech models. Both hear every sentence; the main process picks the better one. */
 export type Lang = 'en' | 'hi'
@@ -19,26 +20,52 @@ export const loadModels = (): Promise<Record<Lang, Model>> => {
 
 export interface Sentence {
   feed: (piece: Float32Array) => void
-  finish: () => Promise<string>
+  finish: () => Promise<Guess>
   /** Throws the sentence away. */
   cancel: () => void
 }
 
-/** Recognises one sentence while it is spoken, so the text is ready soon after the last word. */
-export const startSentence = (model: Model, onPartial: (text: string) => void): Sentence => {
-  const r = new model.KaldiRecognizer(16000)
+interface Word {
+  word: string
+  conf: number
+  start: number
+  end: number
+}
+const UNKNOWN = '[unk]'
+const guessOf = (text: string, words: Word[]): Guess => {
+  const known = words.filter((w) => w.word !== UNKNOWN)
+  const seconds = known.reduce((n, w) => n + w.end - w.start, 0)
+  return {
+    text: text.replaceAll(UNKNOWN, ' ').replace(/\s+/g, ' ').trim(),
+    sure: seconds ? known.reduce((n, w) => n + w.conf * (w.end - w.start), 0) / seconds : 0,
+    seconds
+  }
+}
+
+/**
+ * Recognises one sentence while it is spoken, so the text is ready soon after the last word.
+ * `phrases`: sentences to expect (JSON list); without them it is read freely.
+ */
+export const startSentence = (
+  model: Model,
+  onPartial: (text: string) => void,
+  phrases?: string
+): Sentence => {
+  const r = phrases ? new model.KaldiRecognizer(16000, phrases) : new model.KaldiRecognizer(16000)
+  r.setWords(true)
+  const words: Word[] = []
   const parts: string[] = []
   let sent = 0
   let answers = 0
   let finishing = false
-  let resolve: (text: string) => void = () => undefined
-  const result = new Promise<string>((ok) => (resolve = ok))
+  let resolve: (guess: Guess) => void = () => undefined
+  const result = new Promise<Guess>((ok) => (resolve = ok))
   let ended = false
   const end = (): void => {
     if (ended) return
     ended = true
     r.remove()
-    resolve(parts.join(' ').trim())
+    resolve(guessOf(parts.join(' '), words))
   }
   // The engine answers once per piece, in order: the answer after the last piece is the end.
   const answered = (): void => {
@@ -51,7 +78,10 @@ export const startSentence = (model: Model, onPartial: (text: string) => void): 
     answered()
   })
   r.on('result', (m) => {
-    if ('result' in m && 'text' in m.result && m.result.text) parts.push(m.result.text)
+    if ('result' in m && 'text' in m.result && m.result.text) {
+      parts.push(m.result.text)
+      words.push(...((m.result as { result?: Word[] }).result ?? []))
+    }
     answered()
   })
   return {

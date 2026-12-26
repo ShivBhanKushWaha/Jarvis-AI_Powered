@@ -1,9 +1,10 @@
-import { powerMonitor } from 'electron'
+import { powerMonitor, screen } from 'electron'
 import { lockScreen } from './actions/system'
 
 /**
  * Guard mode: the owner is away. The first touch of mouse or keyboard makes Jarvis ask who
- * it is; without the owner's voice the screen locks. The owner hears about it on return.
+ * it is. The screen locks when nobody answers, when the voice is strange too often, and at
+ * the first key that is pressed instead of an answer. The owner hears about it on return.
  */
 export interface GuardEvents {
   /** Somebody touched the computer: ask, and listen. */
@@ -13,14 +14,30 @@ export interface GuardEvents {
 }
 
 const ARM_AFTER_IDLE = 5
-const ANSWER_MS = 14_000
+const ANSWER_MS = 25_000
+/** Hands are still on the computer when the question starts. */
+const HEAR_MS = 2500
+/** Idle time is in whole seconds: input this long after the last mouse move was a key or click. */
+const MOVE_MS = 1300
+
+export interface Touch {
+  at: number
+  /** What somebody answered to "who are you". */
+  said: string[]
+}
 
 let on = false
 let armed = false
 let turnedOnAt = 0
 let challenge: NodeJS.Timeout | null = null
 let events: GuardEvents | null = null
-let touches: number[] = []
+let touches: Touch[] = []
+let attempts = 3
+let lockOnKey = true
+let failed = 0
+let askedAt = 0
+let movedAt = 0
+let mouse = { x: 0, y: 0 }
 let autoMinutes = 0
 let screenLocked = false
 
@@ -66,14 +83,51 @@ const tick = (): void => {
     return
   }
   if (idle >= 2) return
-  touches.push(Date.now())
-  challenge = setTimeout(() => void lockNow(), ANSWER_MS)
+  touches.push({ at: Date.now(), said: [] })
+  failed = 0
+  askedAt = Date.now()
+  movedAt = askedAt
+  mouse = screen.getCursorScreenPoint()
+  waitForAnswer()
   events?.onTouch()
+}
+
+const waitForAnswer = (): void => {
+  stopChallenge()
+  challenge = setTimeout(() => void lockNow(), ANSWER_MS)
+}
+
+const watchKeys = (): void => {
+  if (!challenge) return
+  const now = Date.now()
+  const p = screen.getCursorScreenPoint()
+  if (p.x !== mouse.x || p.y !== mouse.y) movedAt = now
+  mouse = p
+  if (!lockOnKey || now - askedAt < HEAR_MS || now - movedAt < MOVE_MS) return
+  if (powerMonitor.getSystemIdleTime() === 0) void lockNow()
+}
+
+/** Not the owner's voice. Returns how many answers are left; 0 = the screen is locked. */
+export const wrongAnswer = async (said: string): Promise<number> => {
+  touches[touches.length - 1]?.said.push(said)
+  failed++
+  if (failed >= attempts) {
+    await lockNow()
+    return 0
+  }
+  waitForAnswer()
+  return attempts - failed
+}
+
+export const setGuardRules = (tries: number, onKey: boolean): void => {
+  attempts = Math.max(1, tries)
+  lockOnKey = onKey
 }
 
 export const startGuard = (e: GuardEvents): void => {
   events = e
   setInterval(tick, 1000)
+  setInterval(watchKeys, 250)
 }
 
 export const setAutoGuard = (minutes: number): void => {
@@ -90,8 +144,8 @@ export const setGuard = (value: boolean): void => {
   events?.onChange()
 }
 
-/** Times at which somebody touched the computer; empties the list. */
-export const takeTouches = (): number[] => {
+/** When somebody touched the computer, and what they said; empties the list. */
+export const takeTouches = (): Touch[] => {
   const t = touches
   touches = []
   return t

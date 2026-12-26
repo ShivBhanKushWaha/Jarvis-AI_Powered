@@ -14,6 +14,7 @@ const api: JarvisApi = {
   saveSettings: (change) => ipcRenderer.invoke('settings:save', change),
   status: () => ipcRenderer.invoke('status:get'),
   heard: (h) => ipcRenderer.invoke('heard', h),
+  names: () => ipcRenderer.invoke('names'),
   silence: () => ipcRenderer.invoke('silence'),
   enroll: (prints) => ipcRenderer.invoke('voice:save', prints),
   forgetVoice: () => ipcRenderer.invoke('voice:forget'),
@@ -22,10 +23,14 @@ const api: JarvisApi = {
   pickTikora: () => ipcRenderer.invoke('pick:tikora'),
   openNotificationAccess: () => ipcRenderer.invoke('notifications:access'),
   systemSpeak: (text, lang) => ipcRenderer.invoke('speak', text, lang),
+  busy: (value) => ipcRenderer.send('busy', value),
   onReply: on('reply'),
   onListen: on('listen'),
   onStatus: on('status'),
   onSettings: on('settings'),
+  onPlace: on('where'),
+  place: () => ipcRenderer.invoke('where:get'),
+  countdown: (now) => ipcRenderer.send('countdown', now),
   onLocked: on('locked')
 }
 

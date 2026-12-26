@@ -378,3 +378,38 @@ footer input {
 .pair-form input {
   flex: 1 1 100px;
 }
+
+.entry .fix {
+  margin-top: 4px;
+  padding: 0;
+  font-size: 12px;
+  opacity: 0.75;
+}
+
+.countdown-back {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgb(0 0 0 / 0.55);
+}
+.countdown {
+  width: min(100%, 340px);
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel);
+  text-align: center;
+}
+.countdown strong {
+  display: block;
+  margin: 8px 0 14px;
+  color: var(--accent);
+  font-size: 52px;
+  line-height: 1.1;
+}
+.countdown .buttons {
+  justify-content: center;
+}

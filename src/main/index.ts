@@ -18,19 +18,29 @@ import { join, normalize, sep } from 'path'
 import { pathToFileURL } from 'url'
 import icon from '../../resources/icon.png?asset'
 import trayIcon from '../../resources/tray.png?asset'
-import type { Heard, Reply, Settings, Status } from '../shared/types'
+import type { Heard, Place, Reply, Settings, Status } from '../shared/types'
 import { installedApps } from './actions/apps'
 import {
   addNotice,
   announceNotices,
   greetOwner,
   guardQuestion,
-  hooks,
   isBusy,
+  nextNews,
   onHeard,
-  onSilence
+  onSilence,
+  tell
 } from './brain'
-import { guardOn, guardScreenLocked, setAutoGuard, setGuard, startGuard } from './guard'
+import { hooks, learnProjects } from './core'
+import { spokenNames } from './nlu/projects'
+import {
+  guardOn,
+  guardScreenLocked,
+  setAutoGuard,
+  setGuard,
+  setGuardRules,
+  startGuard
+} from './guard'
 import { watchNotifications, type Notice } from './notifications'
 import { startReminders } from './reminders'
 import { isMac, isWindows, run } from './run'
@@ -70,6 +80,8 @@ let window: BrowserWindow | null = null
 let tray: Tray | null = null
 let quitting = false
 let locked = false
+/** Somebody talks to Jarvis, or his page is not ready yet. */
+let talking = true
 let stopNotifications: (() => void) | null = null
 let fresh: Notice[] = []
 
@@ -107,6 +119,12 @@ const serveFiles = (): void => {
   })
 }
 
+/** Without a tap Jarvis only listens while somebody is really looking at his window. */
+const placeNow = (): Place => {
+  if (!window?.isVisible() || window.isMinimized()) return 'HIDDEN'
+  return window.isFocused() ? 'FRONT' : 'SHOWN'
+}
+
 const createWindow = (hidden: boolean): void => {
   window = new BrowserWindow({
     width: 440,
@@ -133,6 +151,13 @@ const createWindow = (hidden: boolean): void => {
     e.preventDefault()
     window?.hide()
   })
+  const later = (): NodeJS.Timeout => setTimeout(() => send('where', placeNow()), 100)
+  window.on('focus', later)
+  window.on('blur', later)
+  window.on('hide', later)
+  window.on('show', later)
+  window.on('minimize', later)
+  window.on('restore', later)
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', (e) => e.preventDefault())
   void window.loadURL(DEV_URL ?? `${SCHEME}://app/index.html`)
@@ -205,7 +230,13 @@ const setNotifications = (on: boolean): void => {
   )
 }
 
+/** One number for both: guard mode always ends in a lock, also when the other one is off. */
+const guardRules = (s: Settings): void => setGuardRules(s.lockAfterStrangers || 3, s.guardLockOnKey)
+
+let endCountdown: ((now: boolean) => void) | null = null
+
 const applySettings = (s: Settings, change: Partial<Settings>): void => {
+  guardRules(s)
   if ('shortcut' in change) setShortcut(s.shortcut)
   if ('announceNotifications' in change) setNotifications(s.announceNotifications)
   if ('autoGuardMinutes' in change || 'voiceLock' in change)
@@ -245,7 +276,13 @@ const registerIpc = (): void => {
   ipcMain.handle('settings:get', () => loadSettings())
   ipcMain.handle('settings:save', (_, change: Partial<Settings>) => saveSettings(change))
   ipcMain.handle('status:get', () => status)
+  ipcMain.handle('where:get', () => placeNow())
+  ipcMain.on('countdown', (_, now: boolean) => endCountdown?.(now))
   ipcMain.handle('heard', (_, h: Heard) => onHeard(h))
+  ipcMain.handle('names', async () => {
+    await learnProjects()
+    return spokenNames()
+  })
   ipcMain.handle('silence', () => onSilence())
   ipcMain.handle('voice:save', async (_, prints: number[][]) => {
     await saveVoice(prints)
@@ -263,6 +300,7 @@ const registerIpc = (): void => {
     return status
   })
   ipcMain.handle('tikora:check', () => checkTikora())
+  ipcMain.on('busy', (_, value: boolean) => (talking = value))
   ipcMain.handle('pick:folder', async () => {
     const r = await dialog.showOpenDialog({ properties: ['openDirectory'] })
     return r.filePaths[0] ?? null
@@ -295,9 +333,12 @@ const registerIpc = (): void => {
   })
 }
 
-/** Tells about new notifications as soon as Jarvis is not in the middle of something. */
-const announceFresh = async (): Promise<void> => {
-  if (!fresh.length || locked || guardOn() || isBusy()) return
+/** Says what is waiting as soon as Jarvis is not in the middle of something. */
+const speakUp = async (): Promise<void> => {
+  if (talking || locked || guardOn() || isBusy()) return
+  const next = await nextNews()
+  if (next) return announce(next)
+  if (!fresh.length) return
   const list = fresh
   fresh = []
   announce(await announceNotices(list))
@@ -324,6 +365,21 @@ const start = async (): Promise<void> => {
   if (isMac) void systemPreferences.askForMediaAccess('microphone')
   registerIpc()
   hooks.settings = saveSettings
+  hooks.say = announce
+  hooks.countdown = (o) => {
+    const hide = (): void => {
+      endCountdown = null
+      setStatus({ countdown: null })
+    }
+    endCountdown = (now) => {
+      hide()
+      if (now) o.now()
+      else o.cancel()
+    }
+    setStatus({ countdown: { title: o.title, message: o.message, until: o.until } })
+    window?.showInactive()
+    return hide
+  }
   status.voiceSaved = (await loadVoice()).length > 0
 
   createWindow(process.argv.includes('--hidden'))
@@ -335,7 +391,8 @@ const start = async (): Promise<void> => {
   setShortcut(s.shortcut)
   setNotifications(s.announceNotifications)
   setAutoGuard(status.voiceSaved ? s.autoGuardMinutes : 0)
-  setInterval(() => void announceFresh(), 2000)
+  guardRules(s)
+  setInterval(() => void speakUp(), 1000)
   startGuard({
     onTouch: () => {
       window?.show()
@@ -359,20 +416,10 @@ const start = async (): Promise<void> => {
   })
   powerMonitor.on('lock-screen', () => setLocked(true))
   powerMonitor.on('unlock-screen', () => setLocked(false))
-  await startReminders(
-    (r) =>
-      void loadSettings().then((now) =>
-        announce(
-          reply(
-            line(
-              `Yaad dila raha hu: ${r.text}`,
-              `याद दिला रहा हूँ: ${r.text}`,
-              `Reminder: ${r.text}`
-            ),
-            now.language
-          )
-        )
-      )
+  await startReminders((r) =>
+    tell({
+      line: line(`Yaad dila raha hu: ${r.text}`, `याद दिला रहा हूँ: ${r.text}`, `Reminder: ${r.text}`)
+    })
   )
   // Ready for the first "kholo".
   void installedApps().catch(() => undefined)

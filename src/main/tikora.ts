@@ -6,6 +6,7 @@ import { readdir, readFile, stat } from 'fs/promises'
 import { homedir } from 'os'
 import { join } from 'path'
 import type { TicketRef } from './nlu/parse'
+import { MAIN } from './nlu/projects'
 import { similar } from './nlu/similar'
 import { isMac, isWindows } from './run'
 import { loadSettings } from './settings'
@@ -16,6 +17,13 @@ export interface Ticket {
   title: string
   status: string
   priority: string
+  type: string
+  project: string
+  /** VELOCITYX, JIRA_CLOUD, ... */
+  system?: string
+  /** YYYY-MM-DD */
+  due: string | null
+  updated: string
 }
 
 export const tikoraCommand = async (): Promise<{ command: string; args: string[] }> => {
@@ -71,16 +79,17 @@ export const disconnectTikora = async (): Promise<void> => {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type Data = any
 
-export const callTikora = async (
+const callOnce = async (
   name: string,
-  args: Record<string, unknown> = {}
+  args: Record<string, unknown> = {},
+  timeout = 120_000
 ): Promise<Data> => {
   client ??= connect()
   const c = await client.catch((e) => {
     client = null
     throw e
   })
-  const r = await c.callTool({ name, arguments: args }, undefined, { timeout: 120_000 })
+  const r = await c.callTool({ name, arguments: args }, undefined, { timeout })
   const text = (r.content as { type: string; text?: string }[]).find((x) => x.type === 'text')?.text
   let data: Data = text
   try {
@@ -92,6 +101,27 @@ export const callTikora = async (
   return data
 }
 
+/** Profile of a ticket whose key is in two systems (SMA-002): VelocityX counts. */
+const homes = new Map<string, string>()
+let mainProfile = ''
+export const setMainProfile = (name: string): void => {
+  mainProfile = name
+}
+
+export const callTikora = async (
+  name: string,
+  args: Record<string, unknown> = {},
+  timeout = 120_000
+): Promise<Data> => {
+  try {
+    return await callOnce(name, args, timeout)
+  } catch (e) {
+    const profile = homes.get(String(args.key ?? '')) ?? mainProfile
+    if (args.profile || !profile || !/more than one system/.test((e as Error).message)) throw e
+    return callOnce(name, { ...args, profile }, timeout)
+  }
+}
+
 let tickets: { at: number; list: Ticket[] } | null = null
 
 export const forgetTickets = (): void => {
@@ -100,13 +130,34 @@ export const forgetTickets = (): void => {
 
 export const myTickets = async (fresh = false): Promise<Ticket[]> => {
   if (!fresh && tickets && Date.now() - tickets.at < 5 * 60_000) return tickets.list
-  const data = await callTikora('my_work')
-  const list = ((data?.systems ?? []) as { tickets?: string[] }[]).flatMap((s) =>
-    (s.tickets ?? []).flatMap((row) => {
-      const m = row.match(/^(\S+) \[(.*?)\] \[(.*?)\] ([\s\S]*)$/)
-      return m ? [{ key: m[1], status: m[2].replace(/_/g, ' '), priority: m[3], title: m[4] }] : []
+  // An older Tikora does not know "details" and gives one line per ticket.
+  const data = await callTikora('my_work', { details: true }).catch(() => callTikora('my_work'))
+  type System = { company?: string; system?: string; profile?: string; tickets?: (string | Data)[] }
+  const systems = (data?.systems ?? []) as System[]
+  const list = systems.flatMap((s) =>
+    (s.tickets ?? []).flatMap((t): Ticket[] => {
+      const m = typeof t === 'string' ? t.match(/^(\S+) \[(.*?)\] \[(.*?)\] ([\s\S]*)$/) : null
+      if (typeof t === 'string' && !m) return []
+      const x = m ? { key: m[1], status: m[2], priority: m[3], title: m[4] } : t
+      return [
+        {
+          key: String(x.key),
+          title: String(x.title ?? ''),
+          status: String(x.status ?? '').replace(/_/g, ' '),
+          priority: String(x.priority ?? ''),
+          type: String(x.type ?? ''),
+          project: String(s.company ?? ''),
+          system: s.system,
+          due: x.due ?? null,
+          updated: String(x.updated ?? '')
+        }
+      ]
     })
   )
+  for (const s of systems)
+    for (const t of list)
+      if (s.profile && t.system === s.system && t.project === s.company)
+        if (!homes.has(t.key) || s.system === MAIN) homes.set(t.key, s.profile)
   if (!list.length && data?.errors?.length) throw new Error(JSON.stringify(data.errors[0]))
   tickets = { at: Date.now(), list }
   return list

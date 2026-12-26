@@ -41,8 +41,11 @@ export const powershellArgs = (script: string): string[] => [
 ]
 
 /** Values go in through the environment ($env:NAME), never into the script text. */
-export const powershell = (script: string, env: Record<string, string> = {}): Promise<string> =>
-  run('powershell.exe', powershellArgs(script), { env })
+export const powershell = (
+  script: string,
+  env: Record<string, string> = {},
+  timeout?: number
+): Promise<string> => run('powershell.exe', powershellArgs(script), { env, timeout })
 
 export const start = (file: string, args: string[]): Promise<void> =>
   new Promise((resolve, reject) => {

@@ -1,9 +1,11 @@
 import type { Heard, Reply } from '../../../shared/types'
 import { loadModels, startSentence, type Sentence } from './recogniser'
+import { PHRASES, phrasesWith } from './phrases'
 import { speak, stopSpeaking } from './speak'
 import { voicePrint } from './speakerId'
 
-export type Phase = 'LOADING' | 'IDLE' | 'LISTENING' | 'HEARING' | 'THINKING' | 'SPEAKING'
+/** READY: listens without a tap, for as long as the page is in front. */
+export type Phase = 'LOADING' | 'IDLE' | 'READY' | 'LISTENING' | 'HEARING' | 'THINKING' | 'SPEAKING'
 
 export interface EngineEvents {
   onPhase: (p: Phase) => void
@@ -19,7 +21,10 @@ export interface Engine {
   stop: () => void
   type: (text: string) => Promise<void>
   announce: (r: Reply) => Promise<void>
-  setWakeWord: (on: boolean) => void
+  /** 'ALL': every sentence is for Jarvis, no tap needed. 'NAME': only "Jarvis ...". */
+  setOpen: (open: 'ALL' | 'NAME' | 'NO') => void
+  /** The person switched the microphone off until the next tap. */
+  pause: () => void
   setLocked: (locked: boolean) => void
   setNeedPrint: (need: boolean) => void
   /** Records one sentence for the voice setup. */
@@ -28,7 +33,8 @@ export interface Engine {
 
 const PIECES_PER_SECOND = 20
 const BEFORE = 8
-const END_PIECES = 16
+/** This long a pause ends the sentence; shorter ones are only for thinking. */
+const END_PIECES = 20
 const MAX_PIECES = 15 * PIECES_PER_SECOND
 const WAIT_PIECES = 9 * PIECES_PER_SECOND
 
@@ -37,7 +43,10 @@ export const createEngine = (ev: EngineEvents): Engine => {
   let stream: MediaStream | null = null
   let opening: Promise<void> | null = null
   let phase: Phase = 'IDLE'
-  let wake = false
+  let open: 'ALL' | 'NAME' | 'NO' = 'NO'
+  let paused = false
+  /** Listening without a tap: no time limit. */
+  let ready = false
   let locked = false
   let needPrint = false
   /** Someone is expected to talk now (button, question); else only "Jarvis ..." counts. */
@@ -48,9 +57,19 @@ export const createEngine = (ev: EngineEvents): Engine => {
   let quiet = 0
   let before: Float32Array[] = []
   let current: Float32Array[] | null = null
-  let sentences: { en: Sentence; hi: Sentence } | null = null
+  let sentences: Sentence[] | null = null
   let recorder: ((audio: Float32Array | null) => void) | null = null
   let turn = 0
+  let phrases = PHRASES
+  let names = ''
+
+  /** Project names are known a little after the start, and they can change. */
+  const learnNames = async (): Promise<void> => {
+    const now = await window.jarvis.names()
+    if (JSON.stringify(now) === names) return
+    names = JSON.stringify(now)
+    phrases = phrasesWith(now)
+  }
 
   const setPhase = (p: Phase): void => {
     phase = p
@@ -87,25 +106,31 @@ export const createEngine = (ev: EngineEvents): Engine => {
 
   /** Forgets a half-heard sentence, so that it never runs into the next one. */
   const drop = (): void => {
-    sentences?.en.cancel()
-    sentences?.hi.cancel()
+    sentences?.forEach((s) => s.cancel())
     sentences = null
     current = null
     before = []
     loud = 0
   }
 
-  /** Back to waiting: the microphone stays open only for the wake word. */
+  /** Back to waiting: the microphone stays open for the next command or for the name. */
   const rest = (): void => {
-    expecting = false
     drop()
+    void learnNames().catch(() => undefined)
     ev.onLevel(0)
-    setPhase('IDLE')
-    if (!wake || locked) closeMic()
-    else void openMic().catch(micError)
+    const on = !locked && !paused && open !== 'NO'
+    ready = on && open === 'ALL'
+    expecting = ready
+    setPhase(ready ? 'READY' : 'IDLE')
+    if (on) void openMic().catch(micError)
+    else closeMic()
   }
 
   const micError = (e: unknown): void => {
+    // Without a microphone it must not try again and again.
+    paused = true
+    expecting = false
+    ready = false
     closeMic()
     setPhase('IDLE')
     ev.onError(
@@ -120,7 +145,7 @@ export const createEngine = (ev: EngineEvents): Engine => {
     setPhase('THINKING')
     const r = await window.jarvis.heard(h)
     if (mine !== turn) return
-    if (!h.typed) ev.onHeard(r?.heard ?? (h.hi || h.en))
+    if (!h.typed && (r || !h.open)) ev.onHeard(r?.heard ?? (h.hi || h.en))
     if (r) await say(r)
     else rest()
   }
@@ -163,24 +188,28 @@ export const createEngine = (ev: EngineEvents): Engine => {
     // In the background the next sentence may start before this one is understood: both count.
     const mine = background ? turn : ++turn
     if (!background) setPhase('THINKING')
-    const [en, hi] = await Promise.all([both.en.finish(), both.hi.finish()])
+    const [freeEn, freeHi, ...command] = await Promise.all(both.map((s) => s.finish()))
     if (mine !== turn) return
-    if (!en && !hi) {
-      if (expecting) setPhase('LISTENING')
+    const en = freeEn.text
+    const hi = freeHi.text
+    const guesses = { free: [freeEn, freeHi], command }
+    if (!en && !hi && !command.some((g) => g.text)) {
+      if (ready) rest()
+      else if (expecting) setPhase('LISTENING')
       return
     }
     const print = needPrint ? await voicePrint(audio).catch(() => null) : undefined
     if (mine !== turn) return
     if (background) {
       // Most speech in the room is not for Jarvis: stay silent unless he answers.
-      const r = await window.jarvis.heard({ en, hi, print, background })
+      const r = await window.jarvis.heard({ en, hi, guesses, print, background })
       if (r && mine === turn) {
         ev.onHeard(r.heard ?? (hi || en))
         await say(r)
       }
       return
     }
-    await answer({ en, hi, print })
+    await answer({ en, hi, guesses, print, open: ready })
   }
 
   const startTalking = (): void => {
@@ -195,15 +224,20 @@ export const createEngine = (ev: EngineEvents): Engine => {
           partial[l] = t
           if (expecting) ev.onPartial(partial.hi || partial.en || '')
         }
-        sentences = { en: startSentence(m.en, show('en')), hi: startSentence(m.hi, show('hi')) }
+        const quiet = (): void => undefined
+        sentences = [
+          startSentence(m.en, show('en')),
+          startSentence(m.hi, show('hi')),
+          startSentence(m.en, quiet, phrases.en),
+          startSentence(m.hi, quiet, phrases.hi)
+        ]
         for (const p of current) feed(p)
       })
     if (expecting) setPhase('HEARING')
   }
 
   const feed = (p: Float32Array): void => {
-    sentences?.en.feed(p)
-    sentences?.hi.feed(p)
+    sentences?.forEach((s) => s.feed(p))
   }
 
   const onPiece = (p: Float32Array): void => {
@@ -225,7 +259,7 @@ export const createEngine = (ev: EngineEvents): Engine => {
         startTalking()
         return
       }
-      if (!expecting) return
+      if (!expecting || ready) return
       if (++waited > WAIT_PIECES) {
         const give = recorder
         recorder = null
@@ -252,7 +286,7 @@ export const createEngine = (ev: EngineEvents): Engine => {
         ev.onError(`The speech model did not load: ${(e as Error).message ?? e}`)
         return rest()
       }
-      if (expecting) setPhase('LISTENING')
+      if (expecting) setPhase(ready ? 'READY' : 'LISTENING')
       else phase = 'IDLE'
     }
     await endSentence()
@@ -265,30 +299,39 @@ export const createEngine = (ev: EngineEvents): Engine => {
     drop()
     waited = 0
     expecting = true
+    ready = false
+    paused = false
     ev.onPartial('')
     setPhase('LISTENING')
     openMic().catch(micError)
   }
 
+  const stop = (): void => {
+    turn++
+    stopSpeaking()
+    const give = recorder
+    recorder = null
+    give?.(null)
+    rest()
+  }
+
   return {
     listen,
-    stop: () => {
-      turn++
-      stopSpeaking()
-      const give = recorder
-      recorder = null
-      give?.(null)
-      rest()
-    },
+    stop,
     type: async (text) => {
       stopSpeaking()
       ev.onHeard(text)
       await answer({ en: text, hi: text, typed: true })
     },
     announce: say,
-    setWakeWord: (on) => {
-      wake = on
-      if (phase === 'IDLE') rest()
+    setOpen: (o) => {
+      if (o === open) return
+      open = o
+      if (phase === 'IDLE' || phase === 'READY') rest()
+    },
+    pause: () => {
+      paused = true
+      stop()
     },
     setLocked: (value) => {
       locked = value

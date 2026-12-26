@@ -64,8 +64,14 @@ const SettingsPage = (p: {
       <section>
         <h2>Listening</h2>
         <Toggle
-          title='Listen for "Jarvis"'
-          hint="The microphone stays open. Your voice never leaves this computer."
+          title="Listen without tapping"
+          hint="While this window is in front, just speak. Tap the microphone to pause it."
+          value={s.handsFree}
+          onChange={(v) => save({ handsFree: v })}
+        />
+        <Toggle
+          title='Listen for "Jarvis" everywhere'
+          hint='Say "Jarvis" first, also while you work in other apps. The microphone stays open; your voice never leaves this computer.'
           value={s.wakeWord}
           onChange={(v) => save({ wakeWord: v })}
         />
@@ -121,22 +127,26 @@ const SettingsPage = (p: {
             onChange={(e) => save({ voiceMatch: Number(e.target.value) })}
           />
         </Row>
-        <Row title="Lock screen on unknown voice">
+        <Row
+          title="Attempts for an unknown voice"
+          hint="Then the screen locks. Guard mode uses the same number (3 when this is off)."
+        >
           <select
-            aria-label="Lock screen on unknown voice"
+            aria-label="Attempts for an unknown voice"
             value={s.lockAfterStrangers}
             disabled={noVoice}
             onChange={(e) => save({ lockAfterStrangers: Number(e.target.value) })}
           >
-            <option value={0}>Never</option>
-            <option value={1}>First time</option>
-            <option value={3}>After 3 times</option>
-            <option value={5}>After 5 times</option>
+            <option value={0}>Never lock</option>
+            <option value={1}>1 attempt</option>
+            <option value={2}>2 attempts</option>
+            <option value={3}>3 attempts</option>
+            <option value={5}>5 attempts</option>
           </select>
         </Row>
         <Row
           title="Automatic guard mode"
-          hint='Or say "main ja raha hu". If somebody touches the computer, Jarvis asks who it is and locks the screen.'
+          hint='Or say "main ja raha hu". If somebody touches the computer, Jarvis asks who it is. Your own voice ends guard mode.'
         >
           <select
             aria-label="Automatic guard mode"
@@ -145,11 +155,19 @@ const SettingsPage = (p: {
             onChange={(e) => save({ autoGuardMinutes: Number(e.target.value) })}
           >
             <option value={0}>Off</option>
+            <option value={1}>After 1 minute</option>
             <option value={2}>After 2 minutes</option>
             <option value={5}>After 5 minutes</option>
             <option value={10}>After 10 minutes</option>
           </select>
         </Row>
+        <Toggle
+          title="Lock at the first key in guard mode"
+          hint="If somebody types or clicks instead of answering who they are, the screen locks at once."
+          value={s.guardLockOnKey}
+          disabled={noVoice}
+          onChange={(v) => save({ guardLockOnKey: v })}
+        />
       </section>
 
       <section>

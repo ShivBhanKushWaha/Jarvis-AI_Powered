@@ -13,6 +13,18 @@ export const line = (hinglish: string, hindi: string, english: string): Line => 
   english
 })
 
+export const duration = (minutes: number): Line => {
+  const h = Math.floor(minutes / 60)
+  const m = Math.round(minutes % 60)
+  const part = (a: string, b: string): string =>
+    [h && `${h} ${a}`, m && `${m} ${b}`].filter(Boolean).join(' ') || `0 ${b}`
+  return line(
+    part(h === 1 ? 'ghanta' : 'ghante', 'minute'),
+    part(h === 1 ? 'घंटा' : 'घंटे', 'मिनट'),
+    part(h === 1 ? 'hour' : 'hours', m === 1 ? 'minute' : 'minutes')
+  )
+}
+
 /** Several sentences after each other. */
 export const join = (...lines: Line[]): Line =>
   line(

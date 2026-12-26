@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { calledJarvis, parse, parseBoth, yesOrNo } from '../src/main/nlu/parse'
+import {
+  calledJarvis,
+  parse,
+  parseBoth,
+  saidMinutes,
+  wantsLater,
+  yesOrNo
+} from '../src/main/nlu/parse'
 import { roman } from '../src/main/nlu/roman'
 import { bestMatch } from '../src/main/nlu/similar'
 
@@ -152,4 +159,43 @@ it('finds names that sound alike', () => {
   expect(find('kailkuletar')).toBe('Calculator')
   expect(find('notpaid')).toBe('Notepad')
   expect(find('zebra')).toBeNull()
+})
+
+describe('CodeSentinel', () => {
+  it.each([
+    ['can do', 'कोर्ट सेंटिनल से स्कैन कर दो', ''],
+    ['cus can do', 'लोगोरा फ़ोल्डर का स्कैन कर दो', 'logora'],
+    ['vulnerability chick care law', 'वल्नरेबल नीति चेक कर लो', ''],
+    ['security chick crew', 'सिक्योरिटी चेक करो', ''],
+    ['check vulnerabilities in logora', '', 'logora'],
+    ['code sentonal se scan kr du', 'code sentonal se scan kr du', ''],
+    ['scan my project with code sentinel', '', '']
+  ])('%s | %s', (en, hi, what) => expect(hears(en, hi)).toEqual({ name: 'SCAN', what }))
+
+  it('tells the result and opens the program', () => {
+    expect(parse('scan ka result batao').intent).toEqual({ name: 'SCAN_RESULT' })
+    expect(parse('code sentinel kholo').intent).toMatchObject({ name: 'OPEN' })
+  })
+})
+
+describe('answers to a reminder', () => {
+  it.each([
+    ['panda minute but pooch now', 'पंद्रह मिनट बाद पूछना', true],
+    ['bug me', 'बाद में', true],
+    ['nah', 'अभी नहीं', true],
+    ['nah', 'आज नहीं', false],
+    ['en lugar do', 'हां लगा दो', false],
+    ['later', '', true]
+  ])('%s | %s: later %s', (en, hi, want) => expect(wantsLater({ en, hi })).toBe(want))
+
+  it.each([
+    ['hunter', 'एक घंटा', 60],
+    ['ah ha hunter', 'आधा घंटा', 30],
+    ['hunter', 'डेढ़ घंटा', 90],
+    ['', 'साढ़े तीन घंटे', 210],
+    ['hunger door', 'हां कर दो', null]
+  ])('%s | %s: %s minutes', (en, hi, want) => expect(saidMinutes({ en, hi })).toBe(want))
+
+  it('knows a yes with more words', () =>
+    expect(yesOrNo({ en: 'en lugar do', hi: 'हां लगा दो' })).toBe('YES'))
 })

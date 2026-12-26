@@ -3,6 +3,7 @@ import type { Phase } from '../voice/engine'
 const LABELS: Record<Phase, string> = {
   LOADING: 'Getting ready…',
   IDLE: 'Tap to speak',
+  READY: 'Just speak, I am listening',
   LISTENING: 'Listening…',
   HEARING: 'Listening…',
   THINKING: 'One moment…',

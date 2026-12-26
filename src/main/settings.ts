@@ -11,6 +11,7 @@ const defaults = (): Settings => ({
   ownerName: userInfo().username,
   language: 'HINGLISH',
   wakeWord: false,
+  handsFree: true,
   shortcut: 'CommandOrControl+Shift+Space',
   startWithComputer: false,
   announceNotifications: true,
@@ -19,6 +20,7 @@ const defaults = (): Settings => ({
   voiceMatch: 0.5,
   lockAfterStrangers: 3,
   autoGuardMinutes: 0,
+  guardLockOnKey: true,
   roots: ['Desktop', 'Documents', 'Downloads', 'Projects']
     .map((d) => join(homedir(), d))
     .filter((d) => existsSync(d)),

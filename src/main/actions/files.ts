@@ -1,5 +1,6 @@
 import { readdir } from 'fs/promises'
-import { basename, join } from 'path'
+import { homedir } from 'os'
+import { basename, dirname, join } from 'path'
 import { bestMatch } from '../nlu/similar'
 
 export interface Found {
@@ -54,4 +55,26 @@ export const findPath = async (
     .sort((a, b) => a.depth - b.depth || Number(b.folder) - Number(a.folder))
   // Files are named without their ending: "readme" for readme.md.
   return bestMatch(said, list, (f) => (f.folder ? f.name : f.name.replace(/\.[^.]+$/, '')), 0.78)
+}
+
+/** These hold everything, not projects. */
+const EVERYTHING = /^(desktop|documents|downloads|pictures|music|videos|onedrive)$/i
+
+/** Names of the project folders: the known ones, and those that lie next to them. */
+export const projectFolders = async (known: string[], roots: string[]): Promise<string[]> => {
+  const parents = new Set(
+    [...known.map((p) => dirname(p)), ...roots].filter(
+      (p) => dirname(p) !== p && p !== homedir() && !EVERYTHING.test(basename(p))
+    )
+  )
+  const beside = await Promise.all(
+    [...parents]
+      .slice(0, 10)
+      .map(async (p) =>
+        (await readdir(p, { withFileTypes: true }).catch(() => []))
+          .filter((e) => e.isDirectory() && !SKIP.test(e.name))
+          .map((e) => e.name)
+      )
+  )
+  return [...new Set([...known.map((p) => basename(p)), ...beside.flat()])].slice(0, 60)
 }
